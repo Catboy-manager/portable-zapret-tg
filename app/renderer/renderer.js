@@ -429,7 +429,7 @@ window.addEventListener('DOMContentLoaded', () => {
   });
   const btnMatrixRefresh = $('btnMatrixRefresh');
   if (btnMatrixRefresh) btnMatrixRefresh.onclick = () => withBusy(btnMatrixRefresh, 'Обновление…', async () => {
-    const m = await window.api.getProfileMatrix(300);
+    const m = await window.api.getProfileMatrix();
     if (currentStatus && m) { currentStatus.profileMatrix = m; renderMatrix(currentStatus); }
     setBanner('Матрица профилей обновлена', 'ok');
   });

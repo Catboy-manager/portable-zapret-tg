@@ -11,7 +11,7 @@ const { TgProxyManager } = require('./src/tgproxy');
 const { Monitor } = require('./src/monitor');
 const { VoiceDetector } = require('./src/voice');
 const { redact, systemInfo } = require('./src/telemetry');
-const { buildProfileMatrix, runFullSelection, createRunToken } = require('./src/profile-matrix');
+const { buildProfileMatrix, runFullSelection, createRunToken, MATRIX_ROWS } = require('./src/profile-matrix');
 const { compareVersions, parseLatestRelease, verifySha256, planUpdate, buildApplyScript } = require('./src/updater');
 
 Menu.setApplicationMenu(null);
@@ -417,7 +417,7 @@ registerHandler('getDiagnostics', async (_e, n) => ({
 registerHandler('getProfileMatrix', async (_e, n) => {
   const settings = storage.loadSettings();
   return buildProfileMatrix({
-    rows: storage.readRecentDiagnostics(Number(n) || 300),
+    rows: storage.readRecentDiagnostics(Number(n) || MATRIX_ROWS),
     profiles: getProfiles(),
     targets: settings.healthTargets,
   });

@@ -1,5 +1,9 @@
 const { isCriticalTarget, effectiveCheckOk } = require('./targets');
 
+// One full run of ~22 profiles emits ~240 check rows. Keep enough history for
+// several runs so short monitor windows cannot discard proven results.
+const MATRIX_ROWS = 2000;
+
 function buildProfileMatrix({ rows = [], profiles = [], targets = [] } = {}) {
   const grouped = new Map();
   for (const r of rows) {
@@ -177,7 +181,11 @@ async function runAllProfiles({
   const applied = results.filter(r => r.decision === 'applied');
   const criticalNames = [...new Set(applied.flatMap(r => Array.isArray(r.criticalTargets) ? r.criticalTargets : []))];
   const blockedTargets = criticalNames.filter(name => applied.every(r => !(r.criticalPassedTargets || []).includes(name)));
-  const criticalBlocked = !aborted && applied.length > 0 && blockedTargets.length > 0;
+  // Only treat the provider as fully blocked when no profile can pass any
+  // critical target. A few permanently dark targets must not discard a
+  // otherwise working winner (e.g. 7/9 HTTP 200 with 3/5 critical targets).
+  const criticalBlocked = !aborted && applied.length > 0
+    && criticalNames.length > 0 && blockedTargets.length === criticalNames.length;
   const winner = aborted || criticalBlocked ? null
     : applied.slice().sort((a, b) => b.score - a.score)[0]?.profile || null;
 
@@ -224,4 +232,11 @@ async function runFullSelection(options = {}) {
   return { ...last, attempts };
 }
 
-module.exports = { buildProfileMatrix, createRunToken, runAllProfiles, runFullSelection, CRITICAL_BLOCK_MESSAGE };
+module.exports = {
+  MATRIX_ROWS,
+  buildProfileMatrix,
+  createRunToken,
+  runAllProfiles,
+  runFullSelection,
+  CRITICAL_BLOCK_MESSAGE,
+};

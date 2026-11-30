@@ -4,10 +4,8 @@ const { exec } = require('./winws');
 const { readTargets, parseProfile, listProfiles } = require('./profiles');
 const { tcpReachable } = require('./tgproxy');
 const { CRITICAL_TARGETS, DEFAULT_HEALTH_TARGETS, normalizeHealthTargets, isCriticalTarget } = require('./targets');
-const { buildProfileMatrix } = require('./profile-matrix');
+const { buildProfileMatrix, MATRIX_ROWS } = require('./profile-matrix');
 const { looksInvalidApplyResult, isInvalidProfile, recentlyFailed, recordFailedProfile, markInvalidProfile } = require('./profile-health');
-
-const MATRIX_ROWS = 300;
 
 function sleep(ms){ return new Promise(r=>setTimeout(r, ms)); }
 
@@ -136,11 +134,23 @@ class Monitor {
     const targets = pickMonitorTargets(this.runtimeDir, settings);
     const timeoutMs = Number(settings.probeTimeoutMs) || 6000;
     const runMeta = runId ? { runId } : {};
-    const results = [];
-    for (const t of targets) {
-      const r = await httpProbe(t.url, timeoutMs);
-      results.push({ name: t.name, url: t.url, critical: isCriticalTarget(t.name), ...r });
-      this.recordDiagnostic('check', { target: t.name, url: t.url, reason, critical: isCriticalTarget(t.name), ...runMeta, ...r }, profileName);
+    // Independent targets are probed in parallel: the full profile run has to
+    // wait for the slowest target instead of the sum of all target timeouts.
+    const probed = await Promise.all(targets.map(async (t) => ({
+      target: t,
+      probe: await httpProbe(t.url, timeoutMs),
+    })));
+    const results = probed.map(({ target, probe }) => ({
+      name: target.name,
+      url: target.url,
+      critical: isCriticalTarget(target.name),
+      ...probe,
+    }));
+    for (const { target, probe } of probed) {
+      this.recordDiagnostic('check', {
+        target: target.name, url: target.url, reason,
+        critical: isCriticalTarget(target.name), ...runMeta, ...probe,
+      }, profileName);
     }
     const okCount = results.filter(r => r.ok).length;
     const failedTargets = results.filter(r => !r.ok).map(r => r.name);
@@ -281,8 +291,9 @@ class Monitor {
       res = await this.winws.startUser(profileName, parsed);
     }
     if (res && res.ok) {
+      // The profile is only active until its health check passes; a failed
+      // candidate must never be remembered as the last good profile.
       settings.activeProfile = profileName;
-      settings.lastGoodProfile = profileName;
       this.storage.saveSettings(settings);
       this.storage.log('info', 'Applied profile', { profile: profileName, mode: settings.winwsMode });
     } else {
@@ -344,6 +355,7 @@ class Monitor {
     }
 
     this.storage.log('warn', 'Starting auto-switch', { reason, from: prev, candidates, ranked });
+    let lastApplied = null;
     for (const cand of candidates) {
       this.emit('status', { message: `Пробую профиль: ${cand}` });
       const applyStarted = Date.now();
@@ -362,6 +374,7 @@ class Monitor {
         }
         continue;
       }
+      lastApplied = cand;
       await sleep(4500);
       const probeStarted = Date.now();
       const check = await this.probeOnce('post-switch');
@@ -373,13 +386,13 @@ class Monitor {
         ps.success++; ps.lastSuccessTs = check.ts; stats.profiles[cand] = ps; this.storage.saveStats(stats);
         this.lastSwitchAt = Date.now();
         this.consecutiveFails = 0;
+        settings.activeProfile = cand;
+        settings.lastGoodProfile = cand;
         if (reason === 'manual') {
           settings.manualProfileLock = false;
           settings.manualProfile = null;
-          settings.activeProfile = cand;
-          settings.lastGoodProfile = cand;
-          this.storage.saveSettings(settings);
         }
+        this.storage.saveSettings(settings);
         this.lastSwitch = { ts: new Date().toISOString(), from: prev, to: cand, ok: true, reason };
         this.storage.appendEvent({ type: 'switch', from: prev, to: cand, ok: true, reason, check: { ok: check.overallOk, okCount: check.okCount, total: check.total } });
         this.storage.log('info', 'Auto-switch succeeded', { to: cand, reason });
@@ -396,7 +409,9 @@ class Monitor {
       }
     }
 
-    if (prev && !candidates.includes(prev)) {
+    // The last tried candidate is still running even though its check failed.
+    // Restore the previous profile so a bad profile is not left active.
+    if (prev && lastApplied !== prev) {
       this.storage.log('warn', 'Rolling back to previous profile', { prev });
       await this.applyProfile(prev, settings);
       this.recordDiagnostic('profile_decision', { decision: 'rolled-back', reason, from: prev, to: prev, candidates: ranked });

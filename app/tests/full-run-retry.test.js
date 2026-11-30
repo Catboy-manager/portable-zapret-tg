@@ -59,6 +59,20 @@ test('runFullSelection does not retry when one profile passes all critical targe
   assert.deepEqual(h.finishes, [PROFILES[0]]);
 });
 
+test('runFullSelection still picks the best profile when some critical targets remain blocked', async () => {
+  const h = harness(p => (
+    p === PROFILES[0]
+      ? check(['YouTubeWeb'], 7, 1000)
+      : check(['YouTubeWeb', 'DiscordCDN'], 8, 1500)
+  ));
+  const r = await runFullSelection(h.ctx);
+  assert.equal(r.attempts, 1);
+  assert.equal(r.criticalBlocked, false);
+  assert.deepEqual(r.blockedTargets, ['RuTrackerMain']);
+  assert.equal(r.winner, PROFILES[1]);
+  assert.deepEqual(h.finishes, [PROFILES[1]]);
+});
+
 test('runFullSelection passes frozen settings to apply and probe', async () => {
   const settings = { healthTargets: ['YouTubeWeb'], probeTimeoutMs: 1234 };
   const h = harness(p => (p === PROFILES[0] ? check(CRITICAL) : check([])));

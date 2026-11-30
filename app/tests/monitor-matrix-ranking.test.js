@@ -83,13 +83,18 @@ test('passive ranking puts untested profiles below tested ones even with legacy 
   assert.equal(got[0], profiles[0]);
 });
 
-test('passive ranking reads the same 300-row matrix window as the table', () => {
-  const dir = makeRuntime(['general (A).bat']);
-  const st = makeStorage();
-  let seenLimit = null;
-  st.readRecentDiagnostics = (max) => { seenLimit = max; return []; };
-  makeMonitor(dir, st).getCandidates(st.loadSettings());
-  assert.equal(seenLimit, 300);
+test('passive ranking keeps a proven profile after 300 newer diagnostic rows', () => {
+  const profiles = ['general (ALT3).bat', 'general (ALT4).bat'];
+  const dir = makeRuntime(profiles);
+  const filler = Array.from({ length: 300 }, () => checkRow('general (OLD).bat', 'YouTubeWeb', false, RECENT));
+  const rows = [...rowsFor(profiles[1], true, OLD), ...filler];
+  const st = makeStorage({
+    rows,
+    settings: { healthTargets: TARGETS, candidateCount: 2, lastGoodProfile: profiles[0] },
+  });
+  st.readRecentDiagnostics = (max) => rows.slice(-max);
+  const got = makeMonitor(dir, st).getCandidates(st.loadSettings());
+  assert.equal(got[0], profiles[1]);
 });
 
 test('passive ranking still caps candidates by candidateCount', () => {
