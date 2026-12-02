@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const dns = require('dns');
+const { EventEmitter } = require('events');
 const http = require('http');
 const { httpProbe } = require('../src/monitor');
 
@@ -44,4 +46,43 @@ test('httpProbe records error code on refused connection', async () => {
   const r = await httpProbe('http://127.0.0.1:1/nope', 1000);
   assert.equal(r.ok, false);
   assert.ok(r.errorCode);
+});
+
+test('httpProbe enforces a hard deadline even when the request emits no timeout', async () => {
+  const original = http.request;
+  http.request = () => {
+    const req = new EventEmitter();
+    req.destroy = (err) => req.emit('error', err);
+    req.end = () => {};
+    return req;
+  };
+  try {
+    const started = Date.now();
+    const result = await Promise.race([
+      httpProbe('http://example.invalid/', 100),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('hard deadline not enforced')), 700)),
+    ]);
+    assert.equal(result.ok, false);
+    assert.equal(result.error, 'timeout');
+    assert.ok(Date.now() - started < 600);
+  } finally {
+    http.request = original;
+  }
+});
+
+test('httpProbe enforces an absolute deadline while DNS is slow', async () => {
+  const original = dns.lookup;
+  dns.lookup = (_hostname, options, callback) => {
+    const cb = typeof options === 'function' ? options : callback;
+    setTimeout(() => cb(Object.assign(new Error('getaddrinfo ENOTFOUND slow.invalid'), { code: 'ENOTFOUND' })), 700);
+  };
+  try {
+    const started = Date.now();
+    const r = await httpProbe('http://slow-dns.invalid/', 250);
+    const elapsed = Date.now() - started;
+    assert.equal(r.ok, false);
+    assert.ok(elapsed < 600, `hard deadline took ${elapsed}ms`);
+  } finally {
+    dns.lookup = original;
+  }
 });

@@ -87,8 +87,13 @@ async function runAllProfiles({
   finish,
   token,
   settings = null,
+  probeTimeoutMs = null,
   attempt = 1,
 } = {}) {
+  const requestedProbeTimeoutMs = Number(probeTimeoutMs);
+  const probeSettings = Number.isFinite(requestedProbeTimeoutMs) && requestedProbeTimeoutMs > 0
+    ? { ...(settings || {}), probeTimeoutMs: requestedProbeTimeoutMs }
+    : settings;
   const voiceActive = () => !!(voice && typeof voice.isActive === 'function' && voice.isActive());
   if (voiceActive()) {
     return { completed: false, aborted: true, reason: 'voice-active', results: [], winner: null, runId: null };
@@ -143,7 +148,7 @@ async function runAllProfiles({
         result = { profile: name, decision: 'apply_failed', ok: false, applyMs, score: 0 };
       } else {
         const probeStarted = Date.now();
-        const check = await probe('profile-test', runId, name, settings);
+        const check = await probe('profile-test', runId, name, probeSettings);
         const probeMs = Date.now() - probeStarted;
         const okCount = Number(check && check.okCount) || 0;
         const total = Number(check && check.total) || 0;

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createRunToken, runFullSelection } = require('../src/profile-matrix');
+const { createRunToken, runAllProfiles, runFullSelection } = require('../src/profile-matrix');
 
 const PROFILES = ['general (A).bat', 'general (B).bat'];
 const CRITICAL = ['YouTubeWeb', 'DiscordCDN', 'RuTrackerMain'];
@@ -79,4 +79,12 @@ test('runFullSelection passes frozen settings to apply and probe', async () => {
   await runFullSelection({ ...h.ctx, settings });
   assert.ok(h.applyCalls.every(c => c.opts.settings === settings));
   assert.ok(h.probeCalls.every(c => c.settings === settings));
+});
+
+test('runAllProfiles forwards probeTimeoutMs into the probe settings override', async () => {
+  const settings = { healthTargets: ['YouTubeWeb'], probeTimeoutMs: 6000 };
+  const h = harness(() => check(['YouTubeWeb']));
+  await runAllProfiles({ ...h.ctx, profiles: [PROFILES[0]], settings, probeTimeoutMs: 2500 });
+  assert.equal(h.probeCalls[0].settings.probeTimeoutMs, 2500);
+  assert.equal(h.probeCalls[0].settings.healthTargets[0], 'YouTubeWeb');
 });

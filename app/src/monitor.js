@@ -12,15 +12,33 @@ function sleep(ms){ return new Promise(r=>setTimeout(r, ms)); }
 function httpProbe(url, timeoutMs = 6000) {
   return new Promise((resolve) => {
     const started = Date.now();
+    const limitMs = Math.max(1, Number(timeoutMs) || 6000);
+    let req = null;
+    let timer = null;
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
+    const abort = () => {
+      const error = Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+      // Destroying the request also covers DNS/connect, which `timeout` alone
+      // does not bound. The error handler below records the failure.
+      if (req && typeof req.destroy === 'function') req.destroy(error);
+      finish({ ok: false, error: 'timeout', errorCode: 'ETIMEDOUT', ms: Date.now() - started });
+    };
     try {
       const u = new URL(url);
       const lib = u.protocol === 'https:' ? https : http;
-      const req = lib.request({
+      timer = setTimeout(abort, limitMs);
+      req = lib.request({
         method: 'GET',
         hostname: u.hostname,
         port: u.port || (u.protocol === 'https:' ? 443 : 80),
         path: u.pathname + (u.search || '') || '/',
-        timeout: timeoutMs,
+        timeout: limitMs,
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) zapret-portable-monitor/1.0' }
       }, (res) => {
         // Only a real 2xx document counts as service availability; redirects and
@@ -28,13 +46,18 @@ function httpProbe(url, timeoutMs = 6000) {
         const bytes = Number(res.headers['content-length']) || null;
         const status = res.statusCode;
         res.resume();
-        resolve({ ok: status >= 200 && status < 300, status, ms: Date.now() - started, bytes });
+        finish({ ok: status >= 200 && status < 300, status, ms: Date.now() - started, bytes });
       });
-      req.on('timeout', () => { req.destroy(new Error('timeout')); });
-      req.on('error', (e) => resolve({ ok: false, error: e.message, errorCode: e.code || 'NO_CODE', ms: Date.now() - started }));
+      req.on('timeout', abort);
+      req.on('error', (e) => finish({
+        ok: false,
+        error: e.message,
+        errorCode: e.code || 'NO_CODE',
+        ms: Date.now() - started,
+      }));
       req.end();
     } catch (e) {
-      resolve({ ok: false, error: e.message, errorCode: e.code || 'NO_CODE', ms: Date.now() - started });
+      finish({ ok: false, error: e.message, errorCode: e.code || 'NO_CODE', ms: Date.now() - started });
     }
   });
 }

@@ -520,6 +520,7 @@ registerHandler('runAllProfiles', async () => {
   };
   try {
     const frozenSettings = storage.loadSettings();
+    const fullRunProbeTimeoutMs = Number(frozenSettings.fullRunProbeTimeoutMs) || 3000;
     const result = await runFullSelection({
       profiles: getProfiles(),
       apply: async (p, opts) => await applyProfileTransient(p, (opts && opts.settings) || frozenSettings),
@@ -528,6 +529,7 @@ registerHandler('runAllProfiles', async () => {
       storage,
       emit: emitRunProgress,
       settings: frozenSettings,
+      probeTimeoutMs: fullRunProbeTimeoutMs,
       finish: async (winner) => {
         const settings = storage.loadSettings();
         settings.manualProfileLock = false;

@@ -94,6 +94,15 @@ test('probeOnce accepts a settings override', () => {
   assert.match(monitor, /settingsOverride \|\| this\.storage\.loadSettings\(\)/);
 });
 
+test('full run uses a dedicated probe timeout', () => {
+  const start = main.indexOf("registerHandler('runAllProfiles'");
+  const end = main.indexOf("registerHandler('cancelRunAllProfiles'");
+  assert.ok(start >= 0 && end > start, 'full-run handler is missing');
+  const section = main.slice(start, end);
+  assert.match(section, /const fullRunProbeTimeoutMs = Number\(frozenSettings\.fullRunProbeTimeoutMs\) \|\| 3000/);
+  assert.match(section, /probeTimeoutMs: fullRunProbeTimeoutMs/);
+});
+
 test('getStatus builds profile matrix from MATRIX_ROWS and reads diagnostics once', () => {
   const body = functionBody(main, 'getStatus');
   assert.ok(body, 'getStatus is missing');
