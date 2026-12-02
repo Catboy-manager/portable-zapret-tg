@@ -52,8 +52,9 @@ test('critical counts use the critical target list', () => {
     row('2026-11-27T10:00:00.000Z', PROFILES[0], 'YouTubeImage', { ok: true, status: 200 }),
   ];
   const m = buildProfileMatrix({ rows, profiles: PROFILES, targets: TARGETS });
-  assert.equal(m.profiles[0].criticalOk, 2);
-  assert.equal(m.profiles[0].criticalTotal, 3);
+  // DiscordMedia is informational now, so only YouTubeWeb and RuTrackerMain count.
+  assert.equal(m.profiles[0].criticalOk, 1);
+  assert.equal(m.profiles[0].criticalTotal, 2);
 });
 
 test('rows with unknown profile or target are ignored', () => {

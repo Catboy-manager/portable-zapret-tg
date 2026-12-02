@@ -83,13 +83,62 @@ test('critical target failure keeps health false even with 5 of 8 targets passin
     assert.equal(check.total, 8);
     assert.equal(check.overallOk, false);
     assert.deepEqual(check.criticalMissing, []);
-    assert.equal(check.criticalOk, 2);
-    assert.equal(check.criticalTotal, 5);
+    assert.equal(check.criticalOk, 1);
+    assert.equal(check.criticalTotal, 4);
     assert.deepEqual(check.failedTargets, ['YouTubeWeb', 'YouTubeVideoRedirect', 'RuTrackerMain']);
     const summary = rows.find(x => x.kind === 'check_summary');
     assert.equal(summary.overallOk, false);
-    assert.equal(summary.criticalOk, 2);
+    assert.equal(summary.criticalOk, 1);
     assert.deepEqual(summary.failedTargets, ['YouTubeWeb', 'YouTubeVideoRedirect', 'RuTrackerMain']);
+  } finally {
+    okServer.close();
+    badServer.close();
+  }
+});
+
+test('a DiscordMedia-only failure does not degrade health or restart profiles', async () => {
+  const okServer = http.createServer((_req, res) => { res.writeHead(200); res.end('ok'); });
+  const badServer = http.createServer((_req, res) => { res.writeHead(503); res.end('bad'); });
+  await Promise.all([
+    new Promise(r => okServer.listen(0, '127.0.0.1', r)),
+    new Promise(r => badServer.listen(0, '127.0.0.1', r)),
+  ]);
+  const ok = `http://127.0.0.1:${okServer.address().port}/probe`;
+  const bad = `http://127.0.0.1:${badServer.address().port}/probe`;
+  const names = ['DiscordMain', 'DiscordGateway', 'DiscordCDN', 'DiscordMedia', 'YouTubeWeb', 'YouTubeVideoRedirect', 'YouTubeImage', 'RuTrackerMain', 'RuTrackerStatic'];
+  const dir = makeRuntime(names.map(n => [n, n === 'DiscordMedia' ? bad : ok]));
+  const rows = [];
+  const m = makeMonitor(dir, storage(rows, names), rows);
+  try {
+    const check = await m.probeOnce('test');
+    assert.equal(check.okCount, 8);
+    assert.equal(check.total, 9);
+    assert.equal(check.overallOk, true);
+    assert.deepEqual(check.failedTargets, ['DiscordMedia']);
+  } finally {
+    okServer.close();
+    badServer.close();
+  }
+});
+
+test('one flaky critical edge keeps health true and does not restart profiles', async () => {
+  const okServer = http.createServer((_req, res) => { res.writeHead(200); res.end('ok'); });
+  const badServer = http.createServer((_req, res) => { res.writeHead(503); res.end('bad'); });
+  await Promise.all([
+    new Promise(r => okServer.listen(0, '127.0.0.1', r)),
+    new Promise(r => badServer.listen(0, '127.0.0.1', r)),
+  ]);
+  const ok = `http://127.0.0.1:${okServer.address().port}/probe`;
+  const bad = `http://127.0.0.1:${badServer.address().port}/probe`;
+  const names = ['DiscordMain', 'DiscordGateway', 'DiscordCDN', 'DiscordMedia', 'YouTubeWeb', 'YouTubeVideoRedirect', 'YouTubeImage', 'RuTrackerMain', 'RuTrackerStatic'];
+  const dir = makeRuntime(names.map(n => [n, n === 'YouTubeVideoRedirect' ? bad : ok]));
+  const rows = [];
+  const m = makeMonitor(dir, storage(rows, names), rows);
+  try {
+    const check = await m.probeOnce('test');
+    assert.equal(check.okCount, 8);
+    assert.equal(check.overallOk, true);
+    assert.deepEqual(check.failedTargets, ['YouTubeVideoRedirect']);
   } finally {
     okServer.close();
     badServer.close();

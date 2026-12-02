@@ -2,9 +2,13 @@ const CRITICAL_TARGETS = [
   'YouTubeWeb',
   'YouTubeVideoRedirect',
   'DiscordCDN',
-  'DiscordMedia',
   'RuTrackerMain',
 ];
+
+// DiscordMedia stays informational: media.discordapp.net serves unsigned
+// requests with 401 and resolves to a rotating subset of Cloudflare edges that
+// some ISPs drop entirely, so its failures say nothing about the active zapret
+// profile. Treating it as critical made the monitor restart winws forever.
 
 const DEFAULT_HEALTH_TARGETS = [
   'DiscordMain',

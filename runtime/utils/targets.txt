@@ -18,7 +18,7 @@ DiscordUpdates        = "https://updates.discord.com"
 YouTubeWeb            = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 YouTubeShort          = "https://youtu.be"
 YouTubeImage          = "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg"
-YouTubeVideoRedirect  = "https://redirector.googlevideo.com"
+YouTubeVideoRedirect  = "https://redirector.googlevideo.com/generate_204"
 
 ### Google
 GoogleMain            = "https://www.google.com"

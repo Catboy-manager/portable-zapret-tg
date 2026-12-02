@@ -42,6 +42,50 @@ test('httpProbe accepts only 2xx responses', async () => {
   }
 });
 
+test('httpProbe accepts responses whose headers exceed Node\'s 16 KB default limit', async () => {
+  const server = http.createServer((_req, res) => {
+    // YouTube sends ~18 KB of headers; the default limit aborts the parser.
+    const headers = {};
+    for (let i = 0; i < 40; i++) headers[`X-Probe-${i}`] = 'x'.repeat(1000);
+    res.writeHead(200, headers);
+    res.end('ok');
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/big-headers`;
+    const r = await httpProbe(url, 4000);
+    assert.equal(r.ok, true);
+    assert.equal(r.status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test('httpProbe falls back to the next resolved address when the first edge is dead', async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Length': '2' });
+    res.end('ok');
+  });
+  // 127.0.0.1 has no listener on this port; 127.0.0.2 does.
+  await new Promise(r => server.listen(0, '127.0.0.2', r));
+  const original = dns.lookup;
+  dns.lookup = (_hostname, options, callback) => {
+    const cb = typeof options === 'function' ? options : callback;
+    cb(null, [
+      { address: '127.0.0.1', family: 4 },
+      { address: '127.0.0.2', family: 4 },
+    ]);
+  };
+  try {
+    const r = await httpProbe(`http://fallback.test:${server.address().port}/probe`, 5000);
+    assert.equal(r.ok, true);
+    assert.equal(r.status, 200);
+  } finally {
+    dns.lookup = original;
+    server.close();
+  }
+});
+
 test('httpProbe records error code on refused connection', async () => {
   const r = await httpProbe('http://127.0.0.1:1/nope', 1000);
   assert.equal(r.ok, false);

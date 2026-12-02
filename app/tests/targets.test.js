@@ -33,6 +33,11 @@ test('isCriticalTarget distinguishes critical from informational targets', () =>
   assert.equal(isCriticalTarget('YouTubeImage'), false);
 });
 
+test('DiscordMedia is informational so an ISP-blocked edge cannot force profile churn', () => {
+  assert.equal(isCriticalTarget('DiscordMedia'), false);
+  assert.ok(DEFAULT_HEALTH_TARGETS.includes('DiscordMedia'));
+});
+
 test('effectiveCheckOk rejects legacy non-2xx rows', () => {
   assert.equal(effectiveCheckOk({ ok: true, status: 404 }), false);
   assert.equal(effectiveCheckOk({ ok: true, status: 301 }), false);

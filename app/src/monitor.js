@@ -1,5 +1,6 @@
 const https = require('https');
 const http = require('http');
+const dns = require('dns');
 const { exec } = require('./winws');
 const { readTargets, parseProfile, listProfiles } = require('./profiles');
 const { tcpReachable } = require('./tgproxy');
@@ -9,56 +10,148 @@ const { looksInvalidApplyResult, isInvalidProfile, recentlyFailed, recordFailedP
 
 function sleep(ms){ return new Promise(r=>setTimeout(r, ms)); }
 
-function httpProbe(url, timeoutMs = 6000) {
+// YouTube answer headers are ~18 KB, above Node's 16 KB default limit. Without
+// a larger limit every YouTube probe fails with HPE_HEADER_OVERFLOW and the
+// monitor wrongly treats a healthy profile as degraded.
+const PROBE_MAX_HEADER_SIZE = 256 * 1024;
+// Some ISPs blackhole individual Cloudflare/Google edges, so a name can resolve
+// to a mix of reachable and dead addresses. Try each address (IPv4 first) and
+// keep the whole probe inside one timeout budget.
+const PROBE_MAX_ADDRESSES = 4;
+const PROBE_ATTEMPT_TIMEOUT_MS = 1600;
+
+function lookupProbeAddresses(hostname) {
   return new Promise((resolve) => {
-    const started = Date.now();
-    const limitMs = Math.max(1, Number(timeoutMs) || 6000);
+    try {
+      dns.lookup(hostname, { all: true }, (err, list) => {
+        if (err || !Array.isArray(list) || !list.length) return resolve(null);
+        const unique = [...new Map(list.map(a => [a.address, a])).values()];
+        // IPv4 first: broken IPv6 routes are common on the networks zapret runs on.
+        unique.sort((a, b) => (a.family || 0) - (b.family || 0));
+        resolve(unique.slice(0, PROBE_MAX_ADDRESSES));
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function httpProbe(url, timeoutMs = 6000) {
+  const started = Date.now();
+  const limitMs = Math.max(1, Number(timeoutMs) || 6000);
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (e) {
+    return Promise.resolve({ ok: false, error: e.message, errorCode: e.code || 'NO_CODE', ms: 0 });
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  const port = parsed.port || (parsed.protocol === 'https:' ? 443 : 80);
+  const path = parsed.pathname + (parsed.search || '') || '/';
+  const hostHeader = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+  const lib = parsed.protocol === 'https:' ? https : http;
+
+  return new Promise((resolve) => {
     let req = null;
-    let timer = null;
+    let deadlineTimer = null;
     let settled = false;
+    const timeoutResult = () => ({ ok: false, error: 'timeout', errorCode: 'ETIMEDOUT', ms: Date.now() - started });
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
+      if (deadlineTimer) clearTimeout(deadlineTimer);
       resolve(result);
     };
     const abort = () => {
       const error = Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
       // Destroying the request also covers DNS/connect, which `timeout` alone
-      // does not bound. The error handler below records the failure.
+      // does not bound.
       if (req && typeof req.destroy === 'function') req.destroy(error);
-      finish({ ok: false, error: 'timeout', errorCode: 'ETIMEDOUT', ms: Date.now() - started });
+      finish(timeoutResult());
     };
-    try {
-      const u = new URL(url);
-      const lib = u.protocol === 'https:' ? https : http;
-      timer = setTimeout(abort, limitMs);
-      req = lib.request({
-        method: 'GET',
-        hostname: u.hostname,
-        port: u.port || (u.protocol === 'https:' ? 443 : 80),
-        path: u.pathname + (u.search || '') || '/',
-        timeout: limitMs,
-        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) zapret-portable-monitor/1.0' }
-      }, (res) => {
-        // Only a real 2xx document counts as service availability; redirects and
-        // error pages are recorded as failures with their metadata.
-        const bytes = Number(res.headers['content-length']) || null;
-        const status = res.statusCode;
-        res.resume();
-        finish({ ok: status >= 200 && status < 300, status, ms: Date.now() - started, bytes });
-      });
-      req.on('timeout', abort);
-      req.on('error', (e) => finish({
-        ok: false,
-        error: e.message,
-        errorCode: e.code || 'NO_CODE',
-        ms: Date.now() - started,
-      }));
-      req.end();
-    } catch (e) {
-      finish({ ok: false, error: e.message, errorCode: e.code || 'NO_CODE', ms: Date.now() - started });
-    }
+    deadlineTimer = setTimeout(abort, limitMs);
+
+    const attempt = (address) => new Promise((done) => {
+      if (settled) return done(null);
+      const remaining = started + limitMs - Date.now();
+      if (remaining <= 0) return done(null);
+      const attemptMs = Math.min(PROBE_ATTEMPT_TIMEOUT_MS, remaining);
+      let attemptTimer = null;
+      const settle = (result) => {
+        if (attemptTimer) clearTimeout(attemptTimer);
+        done(result);
+      };
+      const fail = () => {
+        const error = Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+        if (req && typeof req.destroy === 'function') req.destroy(error);
+        settle({ ok: false, error: 'timeout', errorCode: 'ETIMEDOUT', ms: Date.now() - started });
+      };
+      try {
+        const options = {
+          method: 'GET',
+          host: address || hostname,
+          port,
+          path,
+          timeout: attemptMs,
+          maxHeaderSize: PROBE_MAX_HEADER_SIZE,
+          headers: {
+            Host: hostHeader,
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) zapret-portable-monitor/1.0',
+          },
+        };
+        if (parsed.protocol === 'https:') options.servername = hostname;
+        req = lib.request(options, (res) => {
+          // Only a real 2xx document counts as service availability; redirects
+          // and error pages are recorded as failures with their metadata.
+          const bytes = Number(res.headers['content-length']) || null;
+          const status = res.statusCode;
+          res.resume();
+          settle({ ok: status >= 200 && status < 300, status, ms: Date.now() - started, bytes });
+        });
+        attemptTimer = setTimeout(fail, attemptMs);
+        req.on('timeout', fail);
+        req.on('error', (e) => settle({
+          ok: false,
+          error: e.message,
+          errorCode: e.code || 'NO_CODE',
+          ms: Date.now() - started,
+        }));
+        req.end();
+      } catch (e) {
+        settle({ ok: false, error: e.message, errorCode: e.code || 'NO_CODE', ms: Date.now() - started });
+      }
+    });
+
+    (async () => {
+      // When resolution itself fails, fall back to the hostname so the request
+      // still reports the real DNS error.
+      const seen = new Set();
+      let last = null;
+      for (let pass = 0; pass < 2; pass++) {
+        const list = await lookupProbeAddresses(hostname);
+        if (settled) return;
+        if (!list && pass === 0) {
+          const result = await attempt(null);
+          if (settled) return;
+          return finish(result || timeoutResult());
+        }
+        // Google/Cloudflare rotate A records; a second lookup often yields an
+        // edge that is not blackholed while the first set is.
+        const addresses = (list && list.length ? list.map(a => a.address) : [])
+          .filter(address => !seen.has(address));
+        if (!addresses.length) break;
+        for (const address of addresses) {
+          seen.add(address);
+          const result = await attempt(address);
+          if (settled) return;
+          if (!result) break;
+          last = result;
+          // An HTTP response is definitive: other edges would answer the same.
+          if (result.status !== undefined) return finish(result);
+        }
+      }
+      finish(last || timeoutResult());
+    })();
   });
 }
 
@@ -185,9 +278,12 @@ class Monitor {
     const nonCritical = results.filter(r => !r.critical);
     const nonCriticalOk = nonCritical.filter(r => r.ok).length;
     const nonCriticalTotal = nonCritical.length;
-    // A service is healthy only when every critical target responds 2xx and
-    // enough of the informational targets respond 2xx.
-    const overallOk = criticalMissing.length === 0 && criticalOk === CRITICAL_TARGETS.length && nonCriticalOk >= Math.ceil(nonCriticalTotal * 0.6);
+    // A single dead edge (DNS rotation sometimes hands out a blackholed
+    // Google/Cloudflare IP) must not look like a blocked provider and restart
+    // winws. Require every critical target to be probed and all but one to
+    // respond 2xx, plus enough informational targets.
+    const criticalOkRequired = Math.max(0, CRITICAL_TARGETS.length - 1);
+    const overallOk = criticalMissing.length === 0 && criticalOk >= criticalOkRequired && nonCriticalOk >= Math.ceil(nonCriticalTotal * 0.6);
     const tgStatus = await this.tg.status(settings.tgProxy || { host:'127.0.0.1', port:1080, secret:'' });
     const check = {
       ts: new Date().toISOString(),
