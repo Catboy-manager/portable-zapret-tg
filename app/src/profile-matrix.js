@@ -219,19 +219,69 @@ async function runAllProfiles({
 
 const CRITICAL_BLOCK_MESSAGE = 'все таргеты провалены, провайдер заблокировал все методы обхода';
 
+function selectRetryProfiles(results, limit) {
+  const ranked = results
+    .filter(r => r && r.decision === 'applied' && r.profile)
+    .slice()
+    .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0));
+  const selected = [];
+  const seen = new Set();
+  const add = (r) => {
+    if (!r || seen.has(r.profile) || selected.length >= limit) return false;
+    seen.add(r.profile);
+    selected.push(r);
+    return true;
+  };
+  for (const r of ranked) {
+    if (selected.length >= limit) break;
+    add(r);
+  }
+
+  const criticalNames = [...new Set(ranked.flatMap(r => Array.isArray(r.criticalTargets) ? r.criticalTargets : []))];
+  const covers = (r, target) => Array.isArray(r.criticalTargets) && r.criticalTargets.includes(target);
+  for (const target of criticalNames) {
+    if (selected.some(r => covers(r, target))) continue;
+    const candidate = ranked.find(r => covers(r, target));
+    if (!candidate || seen.has(candidate.profile)) continue;
+    if (selected.length < limit) {
+      add(candidate);
+      continue;
+    }
+    const removable = selected.slice().reverse().find(r => (
+      criticalNames
+        .filter(t => t !== target)
+        .every(t => selected.some(s => s !== r && covers(s, t)))
+    ));
+    if (!removable) continue;
+    const index = selected.indexOf(removable);
+    seen.delete(removable.profile);
+    selected[index] = candidate;
+    seen.add(candidate.profile);
+  }
+  return selected.map(r => r.profile);
+}
+
 async function runFullSelection(options = {}) {
   const attempts = Math.max(1, Number(options.maxAttempts) || 2);
+  const retryLimit = Math.max(1, Math.floor(Number(options.retryProfiles) || 5));
+  let profiles = options.profiles;
   let last = null;
   for (let i = 1; i <= attempts; i++) {
-    last = await runAllProfiles({ ...options, attempt: i });
+    last = await runAllProfiles({ ...options, profiles, attempt: i });
     if (last.aborted || !last.criticalBlocked) return { ...last, attempts: i };
     if (options.storage && typeof options.storage.log === 'function') {
       options.storage.log('error', CRITICAL_BLOCK_MESSAGE, { blockedTargets: last.blockedTargets, attempt: i });
     }
     if (typeof options.emit === 'function') options.emit('status', { message: CRITICAL_BLOCK_MESSAGE });
     if (i >= attempts) return { ...last, attempts: i };
+    profiles = selectRetryProfiles(last.results, retryLimit);
+    if (!profiles.length) return { ...last, attempts: i };
     if (options.storage && typeof options.storage.log === 'function') {
-      options.storage.log('info', 'Повторяю полный подбор', { attempt: i + 1, maxAttempts: attempts });
+      options.storage.log('info', 'Повторяю полный подбор', {
+        attempt: i + 1,
+        maxAttempts: attempts,
+        retryProfiles: profiles.length,
+      });
     }
   }
   return { ...last, attempts };

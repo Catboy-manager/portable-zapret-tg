@@ -435,7 +435,6 @@ window.addEventListener('DOMContentLoaded', () => {
   });
   if (window.api.onRunProgress) unsubscribeRunProgress = window.api.onRunProgress((data) => {
     setRunProgress(data);
-    if (data && data.result && currentStatus) refresh();
   });
   window.addEventListener('beforeunload', () => {
     if (unsubscribeRunProgress) { try { unsubscribeRunProgress(); } catch {} }

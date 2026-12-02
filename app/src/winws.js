@@ -3,6 +3,8 @@ const path = require('path');
 const fs = require('fs');
 const { createLogThrottle } = require('./log-throttle');
 
+function sleep(ms){ return new Promise(r => setTimeout(r, ms)); }
+
 function exec(cmd, args, opts = {}) {
   return new Promise((resolve) => {
     execFile(cmd, args, { windowsHide: true, timeout: 15000, ...opts }, (error, stdout, stderr) => {
@@ -23,31 +25,35 @@ async function isWinwsRunning() {
 }
 
 class WinwsManager {
-  constructor(runtimeDir, storage) {
+  constructor(runtimeDir, storage, deps = {}) {
     this.runtimeDir = runtimeDir;
     this.storage = storage;
     this.proc = null;
     this.currentProfile = null;
     this.mode = 'stopped'; // 'user' | 'stopped'
     this.logThrottle = createLogThrottle(2000);
+    this.isWinwsRunning = deps.isWinwsRunning || isWinwsRunning;
+    this.isAdmin = deps.isAdmin || isAdmin;
+    this.spawn = deps.spawn || spawn;
+    this.existsSync = deps.existsSync || fs.existsSync;
   }
 
   async status() {
-    const running = await isWinwsRunning();
+    const running = await this.isWinwsRunning();
     return { running, mode: this.mode, currentProfile: this.currentProfile, pid: this.proc ? this.proc.pid : null };
   }
 
   async startUser(profile, parsed) {
-    const running = await isWinwsRunning();
+    const running = await this.isWinwsRunning();
     if (running) await this.stopUser();
 
-    const admin = await isAdmin();
+    const admin = await this.isAdmin();
     if (!admin) {
       const msg = 'Нужны права администратора. Запустите ZapretTG от имени администратора.';
       this.storage.log('warn', 'winws start blocked: no admin', { profile });
       return { ok: false, message: msg, code: 'NO_ADMIN', requiresAdmin: true };
     }
-    if (!fs.existsSync(parsed.exe)) {
+    if (!this.existsSync(parsed.exe)) {
       const msg = 'winws.exe не найден: ' + parsed.exe;
       this.storage.log('error', 'winws missing', { profile, exe: parsed.exe });
       return { ok: false, message: msg, code: 'MISSING_EXE' };
@@ -58,7 +64,7 @@ class WinwsManager {
         this.logThrottle = createLogThrottle(2000);
         let stderrTail = '';
         let exitCode = null;
-        const child = spawn(parsed.exe, parsed.args, {
+        const child = this.spawn(parsed.exe, parsed.args, {
           cwd: path.join(this.runtimeDir, 'bin'),
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -92,11 +98,22 @@ class WinwsManager {
           this.storage.log('info', 'winws exited', { code, sig, profile });
           if (this.proc === child) { this.proc = null; this.mode = 'stopped'; }
         });
-        setTimeout(async () => {
-          const up = await isWinwsRunning();
-          if (up) { this.storage.log('info', 'winws started (user mode)', { profile }); done(true, 'started'); }
-          else if (!resolved) done(false, 'winws не запустился. Нужны права администратора и доступ к WinDivert/драйверу. Проверьте логи.', { exitCode, stderrTail });
-        }, 1500);
+        (async () => {
+          const deadline = Date.now() + 1500;
+          while (!resolved && Date.now() < deadline) {
+            await sleep(Math.min(100, Math.max(1, deadline - Date.now())));
+            if (resolved) return;
+            const up = await this.isWinwsRunning();
+            if (up) {
+              this.storage.log('info', 'winws started (user mode)', { profile });
+              done(true, 'started');
+              return;
+            }
+          }
+          if (!resolved) {
+            done(false, 'winws не запустился. Нужны права администратора и доступ к WinDivert/драйверу. Проверьте логи.', { exitCode, stderrTail });
+          }
+        })();
       } catch (e) {
         const isAccess = e.code === 'EACCES' || e.code === 'EPERM';
         resolve({ ok: false, message: e.message, code: e.code, requiresAdmin: isAccess });

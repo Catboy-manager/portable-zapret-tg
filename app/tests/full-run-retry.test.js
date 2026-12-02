@@ -81,6 +81,48 @@ test('runFullSelection passes frozen settings to apply and probe', async () => {
   assert.ok(h.probeCalls.every(c => c.settings === settings));
 });
 
+test('critical-blocked retry only retests the top five ranked profiles', async () => {
+  const profiles = Array.from({ length: 8 }, (_, i) => `general (P${i}).bat`);
+  const h = harness((p) => {
+    const result = check([]);
+    result.okCount = profiles.indexOf(p) + 1;
+    result.total = profiles.length;
+    return result;
+  });
+  const r = await runFullSelection({ ...h.ctx, profiles });
+  assert.equal(r.attempts, 2);
+  assert.equal(r.criticalBlocked, true);
+  const retried = h.applyCalls.slice(profiles.length).map(c => c.p);
+  assert.equal(retried.length, 5);
+  assert.deepEqual(new Set(retried), new Set(profiles.slice(3)));
+});
+
+test('critical-blocked retry keeps a candidate for each critical target', async () => {
+  const profiles = Array.from({ length: 8 }, (_, i) => `general (P${i}).bat`);
+  const h = harness((p) => {
+    const index = profiles.indexOf(p);
+    return {
+      okCount: index + 1,
+      total: 8,
+      criticalOk: 0,
+      criticalTotal: 1,
+      criticalMissing: [],
+      results: [{
+        name: index === 0 ? 'RareTarget' : 'CommonTarget',
+        critical: true,
+        ok: false,
+        status: 503,
+        ms: 100,
+      }],
+    };
+  });
+  const r = await runFullSelection({ ...h.ctx, profiles });
+  assert.equal(r.attempts, 2);
+  const retried = h.applyCalls.slice(profiles.length).map(c => c.p);
+  assert.equal(retried.length, 5);
+  assert.ok(retried.includes(profiles[0]), 'rare critical target lost its only candidate');
+});
+
 test('runAllProfiles forwards probeTimeoutMs into the probe settings override', async () => {
   const settings = { healthTargets: ['YouTubeWeb'], probeTimeoutMs: 6000 };
   const h = harness(() => check(['YouTubeWeb']));

@@ -46,6 +46,13 @@ test('renderer renders the matrix and wires the full run', () => {
   assert.match(js, /onRunProgress\(/);
 });
 
+test('run progress does not refetch the whole status for every profile', () => {
+  const block = js.match(/onRunProgress\(\(data\) => \{([\s\S]*?)\n  \}\);/);
+  assert.ok(block, 'run-progress handler is missing');
+  assert.match(block[1], /setRunProgress\(data\)/);
+  assert.doesNotMatch(block[1], /\brefresh\(\)/);
+});
+
 test('click telemetry includes the resulting banner kind', () => {
   assert.match(js, /lastBannerKind/);
   assert.match(js, /bannerKind:/);
