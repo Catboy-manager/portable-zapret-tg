@@ -93,3 +93,37 @@ test('probeOnce accepts a settings override', () => {
   assert.match(monitor, /async probeOnce\(reason = 'manual', runId = null, profileName = null, settingsOverride = null\)/);
   assert.match(monitor, /settingsOverride \|\| this\.storage\.loadSettings\(\)/);
 });
+
+test('getStatus builds profile matrix from MATRIX_ROWS and reads diagnostics once', () => {
+  const body = functionBody(main, 'getStatus');
+  assert.ok(body, 'getStatus is missing');
+  assert.match(body, /readRecentDiagnostics\(MATRIX_ROWS\)/);
+  assert.doesNotMatch(body, /readRecentDiagnostics\(300\)/);
+  const reads = body.match(/readRecentDiagnostics\(/g) || [];
+  assert.equal(reads.length, 1, 'getStatus should read diagnostics once');
+  assert.match(body, /buildProfileMatrix\(\{[\s\S]*rows:\s*diagnosticsRows,[\s\S]*profiles,[\s\S]*targets:\s*normalizeHealthTargets\(settings\.healthTargets\)/);
+});
+
+test('main imports normalizeHealthTargets for status', () => {
+  assert.match(main, /const \{ normalizeHealthTargets \} = require\('\.\/src\/targets'\)/);
+});
+
+test('2000-row fixture keeps a profile visible after 300 newer rows', () => {
+  const { buildProfileMatrix, MATRIX_ROWS } = require('../src/profile-matrix');
+  const profiles = ['general (ALT3).bat', 'general (ALT4).bat'];
+  const targets = ['YouTubeWeb', 'DiscordMedia'];
+  const old = { kind: 'check', ts: '2026-11-27T10:00:00.000Z', profile: profiles[1], target: 'YouTubeWeb', ok: true, status: 200 };
+  const filler = Array.from({ length: 300 }, (_, i) => ({
+    kind: 'check',
+    ts: `2026-11-27T12:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+    profile: profiles[0],
+    target: 'DiscordMedia',
+    ok: false,
+    status: 503,
+  }));
+  const rows = [old, ...filler].slice(-MATRIX_ROWS);
+  const matrix = buildProfileMatrix({ rows, profiles, targets });
+  const p = matrix.profiles.find(x => x.name === profiles[1]);
+  assert.ok(p && p.tested, 'profile should remain visible in 2000-row window');
+  assert.equal(p.cells.YouTubeWeb.ok, true);
+});

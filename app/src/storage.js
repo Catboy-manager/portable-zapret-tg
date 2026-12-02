@@ -129,9 +129,19 @@ class Storage {
 
   readJsonLines(file, max) {
     try {
-      const text = fs.readFileSync(file, 'utf8');
-      const lines = text.trimEnd().split(/\r?\n/).filter(Boolean);
-      return lines.slice(-max).map(l => { try { return JSON.parse(l); } catch { return { raw: l }; } });
+      const texts = [];
+      for (const candidate of [file, `${file}.1`, `${file}.2`, `${file}.3`]) {
+        try { texts.push(fs.readFileSync(candidate, 'utf8')); } catch {}
+      }
+      if (!texts.length) return [];
+      const rows = texts
+        .join('\n')
+        .trimEnd()
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map(l => { try { return JSON.parse(l); } catch { return { raw: l }; } });
+      rows.sort((a, b) => String((a && a.ts) || '').localeCompare(String((b && b.ts) || '')));
+      return rows.slice(-max);
     } catch { return []; }
   }
 }

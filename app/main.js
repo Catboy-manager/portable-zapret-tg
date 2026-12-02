@@ -12,6 +12,7 @@ const { Monitor } = require('./src/monitor');
 const { VoiceDetector } = require('./src/voice');
 const { redact, systemInfo } = require('./src/telemetry');
 const { buildProfileMatrix, runFullSelection, createRunToken, MATRIX_ROWS } = require('./src/profile-matrix');
+const { normalizeHealthTargets } = require('./src/targets');
 const { compareVersions, parseLatestRelease, verifySha256, planUpdate, buildApplyScript } = require('./src/updater');
 
 Menu.setApplicationMenu(null);
@@ -105,6 +106,7 @@ async function getStatus() {
   const mon = monitor ? monitor.getSnapshot() : { running: false };
   let targets = [];
   try { targets = require('./src/profiles').readTargets(RUNTIME_DIR).filter(t=>t.type==='http').map(t=>({name:t.name,url:t.url})); } catch {}
+  const diagnosticsRows = storage.readRecentDiagnostics(MATRIX_ROWS);
   return {
     baseDir: BASE_DIR,
     runtimeDir: RUNTIME_DIR,
@@ -122,11 +124,11 @@ async function getStatus() {
       .filter(([, p]) => p && p.invalid === true)
       .map(([name]) => name),
     gameFilter: readGameFilter(RUNTIME_DIR),
-    diagnostics: storage.readRecentDiagnostics(300),
+    diagnostics: diagnosticsRows,
     profileMatrix: buildProfileMatrix({
-      rows: storage.readRecentDiagnostics(300),
+      rows: diagnosticsRows,
       profiles,
-      targets: settings.healthTargets,
+      targets: normalizeHealthTargets(settings.healthTargets),
     }),
     telemetry: { enabled: settings.telemetryEnabled !== false, file: storage.telemetryFile },
     update: { ...updateState },
