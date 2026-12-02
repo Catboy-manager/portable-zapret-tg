@@ -53,6 +53,16 @@ test('run progress does not refetch the whole status for every profile', () => {
   assert.doesNotMatch(block[1], /\brefresh\(\)/);
 });
 
+test('full-run banner distinguishes a locked winner from an applied one', () => {
+  assert.match(js, /winnerApplied/);
+  assert.match(js, /Ручной lock/);
+});
+
+test('help text makes manual lock authoritative', () => {
+  assert.match(html, /При активном ручном lock/);
+  assert.match(html, /полный прогон[\s\S]{0,220}не применяет/i);
+});
+
 test('click telemetry includes the resulting banner kind', () => {
   assert.match(js, /lastBannerKind/);
   assert.match(js, /bannerKind:/);

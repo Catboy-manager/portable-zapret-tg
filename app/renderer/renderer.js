@@ -416,8 +416,12 @@ window.addEventListener('DOMContentLoaded', () => {
         setBanner(r && r.reason === 'voice-active' ? 'Прогон отложен: активен голос Discord' : `Прогон не запущен: ${(r && r.reason) || 'неизвестно'}`, 'warn');
       } else if (r.aborted) {
         setBanner(`Прогон прерван: ${r.reason}`, 'warn');
+      } else if (r.lockBlocked) {
+        setBanner(`Ручной lock активен: победитель ${r.winner || '—'} не применён, зафиксированный профиль сохранён`, 'warn');
+      } else if (r.winner && r.winnerApplied) {
+        setBanner(`Лучший профиль применён: ${r.winner}`, 'ok');
       } else {
-        setBanner(r.winner ? `Лучший профиль применён: ${r.winner}` : 'Прогон завершён, победитель не найден', r.winner ? 'ok' : 'warn');
+        setBanner(r.winner ? `Победитель ${r.winner} найден, но не применён` : 'Прогон завершён, победитель не найден', 'warn');
       }
       await refresh(); await refreshLogs();
     } finally { setRunProgress(null); }

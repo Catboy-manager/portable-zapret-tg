@@ -530,6 +530,7 @@ registerHandler('runAllProfiles', async () => {
       emit: emitRunProgress,
       settings: frozenSettings,
       probeTimeoutMs: fullRunProbeTimeoutMs,
+      isManualLocked: () => !!storage.loadSettings().manualProfileLock,
       finish: async (winner) => {
         const settings = storage.loadSettings();
         settings.manualProfileLock = false;

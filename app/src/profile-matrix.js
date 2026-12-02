@@ -89,6 +89,7 @@ async function runAllProfiles({
   settings = null,
   probeTimeoutMs = null,
   attempt = 1,
+  isManualLocked = () => false,
 } = {}) {
   const requestedProbeTimeoutMs = Number(probeTimeoutMs);
   const probeSettings = Number.isFinite(requestedProbeTimeoutMs) && requestedProbeTimeoutMs > 0
@@ -202,7 +203,22 @@ async function runAllProfiles({
       storage.recordDiagnostics({ kind: 'profile_decision', runId, decision: 'critical-blocked', blockedTargets, attempt });
     }
   }
-  if (winner && typeof finish === 'function') await finish(winner);
+  const lockBlocked = !!(winner && typeof isManualLocked === 'function' && isManualLocked());
+  let winnerApplied = false;
+  if (winner && lockBlocked) {
+    const manualProfile = settings && settings.manualProfile ? settings.manualProfile : null;
+    const message = `Ручной lock активен: победитель ${winner} не применён${manualProfile ? `, профиль ${manualProfile} остаётся зафиксированным` : ''}`;
+    if (storage && typeof storage.log === 'function') {
+      storage.log('info', 'Full run winner not applied: manual profile lock active', { runId, winner, manualProfile, attempt });
+    }
+    if (storage && typeof storage.recordDiagnostics === 'function') {
+      storage.recordDiagnostics({ kind: 'profile_decision', runId, decision: 'skipped-manual-lock', winner, manualProfile, attempt });
+    }
+    emit('status', { message });
+  } else if (winner && typeof finish === 'function') {
+    await finish(winner);
+    winnerApplied = true;
+  }
 
   return {
     completed: !aborted,
@@ -211,6 +227,8 @@ async function runAllProfiles({
     runId,
     results,
     winner,
+    winnerApplied,
+    lockBlocked,
     attempts: attempt,
     criticalBlocked,
     blockedTargets,

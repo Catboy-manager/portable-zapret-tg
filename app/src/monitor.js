@@ -314,10 +314,9 @@ class Monitor {
       res = await this.winws.startUser(profileName, parsed);
     }
     if (res && res.ok) {
-      // The profile is only active until its health check passes; a failed
-      // candidate must never be remembered as the last good profile.
-      settings.activeProfile = profileName;
-      this.storage.saveSettings(settings);
+      // The process is only started here. Persisting activeProfile is deferred
+      // to autoSwitch's post-check commit so an unverified candidate can never
+      // overwrite the user's locked or last good profile.
       this.storage.log('info', 'Applied profile', { profile: profileName, mode: settings.winwsMode });
     } else {
       if (looksInvalidApplyResult(res)) {
@@ -359,11 +358,11 @@ class Monitor {
       return { ok: false, reason: 'discord-voice-active' };
     }
 
-    // User-priority: manual selection locks profile. Auto-switch on degradation
-    // is skipped while lock is active, unless user explicitly requested manual auto-switch.
-    if (settings.manualProfileLock && reason !== 'manual') {
+    // User-priority: a manual selection is authoritative. Neither a background
+    // degradation switch nor the explicit "Авто-подбор" button may replace it.
+    if (settings.manualProfileLock) {
       this.storage.log('info', 'Auto-switch skipped: manual profile lock active', { reason, manualProfile: settings.manualProfile, activeProfile: settings.activeProfile });
-      this.emit('status', { message: `Ручной профиль зафиксирован: ${settings.manualProfile || settings.activeProfile || 'unknown'}. Авто-переключение пропущено.` });
+      this.emit('status', { message: `Ручной профиль зафиксирован: ${settings.manualProfile || settings.activeProfile || 'unknown'}. Авто-подбор пропущен.` });
       this.recordDiagnostic('profile_decision', { decision: 'skipped-manual-lock', reason, from: settings.activeProfile, to: settings.manualProfile, candidates: ranked });
       return { ok: false, reason: 'manual-lock' };
     }
@@ -380,6 +379,13 @@ class Monitor {
     this.storage.log('warn', 'Starting auto-switch', { reason, from: prev, candidates, ranked });
     let lastApplied = null;
     for (const cand of candidates) {
+      const liveSettings = this.storage.loadSettings();
+      if (liveSettings.manualProfileLock) {
+        this.storage.log('info', 'Auto-switch aborted: manual lock enabled during switch', { reason, manualProfile: liveSettings.manualProfile, candidate: cand });
+        this.emit('status', { message: `Ручной lock включён: профиль ${liveSettings.manualProfile || liveSettings.activeProfile || 'unknown'} остаётся зафиксированным` });
+        this.recordDiagnostic('profile_decision', { decision: 'skipped-manual-lock', reason, from: liveSettings.activeProfile, to: liveSettings.manualProfile, candidates: ranked });
+        return { ok: false, reason: 'manual-lock' };
+      }
       this.emit('status', { message: `Пробую профиль: ${cand}` });
       const applyStarted = Date.now();
       const applyRes = await this.applyProfile(cand, settings);
@@ -409,13 +415,20 @@ class Monitor {
         ps.success++; ps.lastSuccessTs = check.ts; stats.profiles[cand] = ps; this.storage.saveStats(stats);
         this.lastSwitchAt = Date.now();
         this.consecutiveFails = 0;
-        settings.activeProfile = cand;
-        settings.lastGoodProfile = cand;
-        if (reason === 'manual') {
-          settings.manualProfileLock = false;
-          settings.manualProfile = null;
+        // Re-read settings after the async apply/probe. A lock enabled during
+        // the switch must win over the candidate that just passed its check.
+        const latest = this.storage.loadSettings();
+        if (latest.manualProfileLock) {
+          const lockedProfile = latest.manualProfile || latest.activeProfile || prev;
+          this.storage.log('warn', 'Auto-switch discarded: manual lock enabled during check', { reason, candidate: cand, manualProfile: lockedProfile });
+          this.emit('status', { message: `Ручной lock включён: профиль ${lockedProfile || 'unknown'} остаётся зафиксированным` });
+          this.recordDiagnostic('profile_decision', { decision: 'discarded-manual-lock', reason, from: prev, to: lockedProfile, candidate: cand, candidates: ranked });
+          if (lockedProfile && lockedProfile !== cand) await this.applyProfile(lockedProfile, settings);
+          return { ok: false, reason: 'manual-lock', profile: lockedProfile };
         }
-        this.storage.saveSettings(settings);
+        latest.activeProfile = cand;
+        latest.lastGoodProfile = cand;
+        this.storage.saveSettings(latest);
         this.lastSwitch = { ts: new Date().toISOString(), from: prev, to: cand, ok: true, reason };
         this.storage.appendEvent({ type: 'switch', from: prev, to: cand, ok: true, reason, check: { ok: check.overallOk, okCount: check.okCount, total: check.total } });
         this.storage.log('info', 'Auto-switch succeeded', { to: cand, reason });

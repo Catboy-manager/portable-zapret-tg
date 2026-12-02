@@ -78,6 +78,48 @@ test('transient apply accepts frozen settings', () => {
   assert.doesNotMatch(body, /storage\.saveSettings/);
 });
 
+test('full run reports a locked winner without calling finish', async () => {
+  const { runAllProfiles } = require('../src/profile-matrix');
+  const finishes = [];
+  const emitted = [];
+  const logs = [];
+  const result = await runAllProfiles({
+    profiles: ['locked.bat'],
+    apply: async () => ({ ok: true }),
+    probe: async () => ({
+      okCount: 1,
+      total: 1,
+      criticalOk: 1,
+      criticalTotal: 1,
+      criticalMissing: [],
+      results: [{ name: 'YouTubeWeb', critical: true, ok: true, status: 200, ms: 10 }],
+    }),
+    voice: { isActive: () => false },
+    storage: {
+      recordDiagnostics: () => {},
+      appendEvent: () => {},
+      log: (level, message) => logs.push({ level, message }),
+    },
+    emit: (channel, payload) => emitted.push({ channel, payload }),
+    finish: async (profile) => finishes.push(profile),
+    isManualLocked: () => true,
+  });
+  assert.equal(result.winner, 'locked.bat');
+  assert.equal(result.winnerApplied, false);
+  assert.equal(result.lockBlocked, true);
+  assert.deepEqual(finishes, []);
+  assert.ok(emitted.some(x => x.channel === 'status'
+    && x.payload.message.includes('locked.bat')
+    && /lock/i.test(x.payload.message)));
+  assert.ok(logs.some(x => /lock/i.test(x.message)));
+});
+
+test('full run passes the live manual lock guard', () => {
+  const handler = main.slice(main.indexOf("registerHandler('runAllProfiles'"));
+  const section = handler.slice(0, handler.indexOf("registerHandler('", 1));
+  assert.match(section, /isManualLocked:\s*\(\)\s*=>\s*!!storage\.loadSettings\(\)\.manualProfileLock/);
+});
+
 test('settings updates defer monitor restart during a full run', () => {
   const handler = main.slice(main.indexOf("registerHandler('saveSettings'"));
   const section = handler.slice(0, handler.indexOf("registerHandler('", 1));
