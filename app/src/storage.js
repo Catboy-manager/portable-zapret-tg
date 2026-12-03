@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { redact, rotateIfNeeded } = require('./telemetry');
 const { DEFAULT_HEALTH_TARGETS, normalizeHealthTargets } = require('./targets');
+const { DEFAULT_ADAPTER_PATTERNS, DEFAULT_PROCESS_NAMES } = require('./vpn');
 
 class Storage {
   constructor(baseDir) {
@@ -48,6 +49,13 @@ class Storage {
       manualProfileLock: false,
       manualProfile: null,
       healthTargets: DEFAULT_HEALTH_TARGETS,
+      vpnPause: {
+        mode: 'auto', // 'auto' pauses the bypass while a VPN tunnel is up
+        adapters: [...DEFAULT_ADAPTER_PATTERNS],
+        processes: [...DEFAULT_PROCESS_NAMES],
+        pauseDelaySec: 15,
+        resumeDelaySec: 120,
+      },
     };
   }
 
@@ -58,6 +66,7 @@ class Storage {
       ...d,
       ...s,
       tgProxy: { ...d.tgProxy, ...(s.tgProxy || {}) },
+      vpnPause: { ...d.vpnPause, ...(s.vpnPause || {}) },
       healthTargets: normalizeHealthTargets(s.healthTargets === undefined ? d.healthTargets : s.healthTargets),
     };
   }

@@ -229,16 +229,16 @@ class Monitor {
     this.storage.log('info', 'Monitor stopped');
   }
 
-  pause() {
+  pause(reason) {
     if (this.paused) return;
     this.paused = true;
-    this.storage.log('info', 'Monitor paused for profile test run');
+    this.storage.log('info', reason ? `Monitor paused (${reason})` : 'Monitor paused for profile test run');
   }
 
-  resume() {
+  resume(reason) {
     if (!this.paused) return;
     this.paused = false;
-    this.storage.log('info', 'Monitor resumed after profile test run');
+    this.storage.log('info', reason ? `Monitor resumed (${reason})` : 'Monitor resumed after profile test run');
   }
 
   isPaused() {

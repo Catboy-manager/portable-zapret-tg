@@ -10,6 +10,7 @@ const service = require('./src/service');
 const { TgProxyManager } = require('./src/tgproxy');
 const { Monitor } = require('./src/monitor');
 const { VoiceDetector } = require('./src/voice');
+const { VpnWatcher } = require('./src/vpn');
 const { redact, systemInfo } = require('./src/telemetry');
 const { buildProfileMatrix, runFullSelection, createRunToken, MATRIX_ROWS } = require('./src/profile-matrix');
 const { normalizeHealthTargets } = require('./src/targets');
@@ -37,6 +38,17 @@ const storage = new Storage(BASE_DIR);
 const winws = new WinwsManager(RUNTIME_DIR, storage);
 const tg = new TgProxyManager(RUNTIME_DIR, storage);
 const voice = new VoiceDetector({});
+// While a VPN tunnel is up, WinDivert breaks it: stop the bypass, pause the
+// monitor, and put the previous profile back once the VPN has been gone for a
+// while. A profile chosen by the user during the pause is kept.
+const vpnWatcher = new VpnWatcher(storage, {
+  getSettings: () => storage.loadSettings(),
+  stopBypass: () => stopBypass(),
+  resumeBypass: (profile) => applyProfile(profile, { manual: false }),
+  monitorPause: () => { if (monitor) monitor.pause('VPN'); },
+  monitorResume: () => { if (monitor) monitor.resume('VPN gone'); },
+  isBusy: () => !!runToken,
+});
 let monitor = null;
 let runToken = null;
 let settingsRestartPending = false;
@@ -118,6 +130,7 @@ async function getStatus() {
     service: { ...svc, strategy: svcStrategy },
     telegram: tgStatus,
     monitor: mon,
+    vpn: vpnWatcher.snapshot(),
     voice: voice.snapshot(),
     stats,
     invalidProfiles: Object.entries(stats.profiles || {})
@@ -392,6 +405,7 @@ app.whenReady().then(async () => {
         }
       }
       if (monitor) monitor.start();
+      vpnWatcher.start();
     } catch (e) {
       storage.log('error', 'Startup behaviors error', { error: e && e.message ? e.message : String(e) });
     }
@@ -406,6 +420,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   try { if (monitor) monitor.stop(); } catch {}
+  try { vpnWatcher.stop(); } catch {}
 });
 
 // IPC

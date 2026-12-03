@@ -26,6 +26,7 @@
         <div class="status-pill"><span class="dot" id="dotService"></span><div><div class="pill-label">Служба</div><div class="pill-value" id="sideService">—</div></div></div>
         <div class="status-pill"><span class="dot" id="dotTg"></span><div><div class="pill-label">Telegram Proxy</div><div class="pill-value" id="sideTg">—</div></div></div>
         <div class="status-pill"><span class="dot" id="dotMon"></span><div><div class="pill-label">Мониторинг</div><div class="pill-value" id="sideMon">—</div></div></div>
+        <div class="status-pill"><span class="dot" id="dotVpn"></span><div><div class="pill-label">VPN</div><div class="pill-value" id="sideVpn">—</div></div></div>
       </div>
 
       <div class="sidebar-note">
@@ -183,6 +184,22 @@
             <label class="check"><input id="chkTelemetry" type="checkbox"> Подробная телеметрия (локально)</label>
           </div>
           <div class="actions"><button id="btnSaveMon" class="btn">Сохранить мониторинг</button></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><div><h2>VPN-пауза</h2><div class="muted">Пока активен VPN, обход приостанавливается, чтобы не ломать туннель</div></div></div>
+          <div class="segmented" id="vpnSegment">
+            <button type="button" data-mode="auto" class="seg active">Авто</button>
+            <button type="button" data-mode="off" class="seg">Выкл</button>
+          </div>
+          <label class="field"><span>Адаптеры (подстроки, через запятую)</span><input id="vpnAdapters" type="text" placeholder="wireguard, clash, koala"></label>
+          <label class="field"><span>Процессы (имена без .exe, через запятую)</span><input id="vpnProcesses" type="text" placeholder="wireguard, clash, sing-box"></label>
+          <div class="field-row">
+            <label class="field"><span>Пауза после, сек</span><input id="vpnPauseDelay" type="number" min="0" step="5"></label>
+            <label class="field"><span>Возврат через, сек</span><input id="vpnResumeDelay" type="number" min="30" step="30"></label>
+          </div>
+          <div class="hint">Radmin VPN и другие LAN-VPN в список по умолчанию не входят — они не мешают WinDivert.</div>
+          <div class="actions"><button id="btnSaveVpn" class="btn">Сохранить VPN</button></div>
         </article>
 
         <article class="card wide" id="matrixCard">

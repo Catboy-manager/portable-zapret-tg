@@ -54,6 +54,13 @@ function gatherSettingsPatch() {
       port: Number($('tgPort').value) || 1080,
       secret: $('tgSecret').value || '',
     },
+    vpnPause: {
+      mode: document.querySelector('#vpnSegment .seg.active')?.dataset.mode || currentStatus?.settings?.vpnPause?.mode || 'auto',
+      adapters: ($('vpnAdapters')?.value || '').split(',').map(x => x.trim()).filter(Boolean),
+      processes: ($('vpnProcesses')?.value || '').split(',').map(x => x.trim()).filter(Boolean),
+      pauseDelaySec: Number($('vpnPauseDelay')?.value) || 15,
+      resumeDelaySec: Number($('vpnResumeDelay')?.value) || 120,
+    },
   };
 }
 
@@ -294,6 +301,9 @@ function renderStatus(s) {
   const mon = s.monitor || {};
   setDot('dotMon', mon.running ? 'ok' : 'warn');
     $('sideMon').textContent = (s.monitor && s.monitor.running) ? 'Активен' : 'Остановлен';
+  const vpn = s.vpn || {};
+  setDot('dotVpn', vpn.state === 'paused' ? 'warn' : vpn.active ? 'warn' : (vpn.state === 'off' ? '' : 'ok'));
+  $('sideVpn').textContent = vpn.state === 'paused' ? 'Пауза обхода' : vpn.active ? 'Обнаружен' : (vpn.state === 'off' ? 'Выкл' : 'Нет');
   const lock = !!(s.settings && s.settings.manualProfileLock);
   const lockBtn = $('btnManualLock'); if (lockBtn) { lockBtn.textContent = lock ? 'Ручной lock: ВКЛ' : 'Ручной lock: ВЫКЛ'; lockBtn.classList.toggle('warn', lock); }
   const lockInfo = $('manualLockInfo'); if (lockInfo) lockInfo.textContent = lock ? `Зафиксирован: ${s.settings.manualProfile || s.settings.activeProfile || '—'}. Автопереключение по деградации пропускается.` : 'Автопереключение разрешено (если включено в настройках).';
@@ -312,6 +322,12 @@ function renderStatus(s) {
   $('chkAutoSelect').checked = !!s.settings.autoSelect;
   $('chkTgAuto').checked = !!s.settings.tgAutoStart;
   const telemetryBox = $('chkTelemetry'); if (telemetryBox) telemetryBox.checked = s.telemetry?.enabled !== false;
+  const vpnCfg = (s.settings && s.settings.vpnPause) || {};
+  const vpnAdapters = $('vpnAdapters'); if (vpnAdapters) vpnAdapters.value = (vpnCfg.adapters || []).join(', ');
+  const vpnProcesses = $('vpnProcesses'); if (vpnProcesses) vpnProcesses.value = (vpnCfg.processes || []).join(', ');
+  const vpnPauseDelay = $('vpnPauseDelay'); if (vpnPauseDelay) vpnPauseDelay.value = vpnCfg.pauseDelaySec != null ? vpnCfg.pauseDelaySec : 15;
+  const vpnResumeDelay = $('vpnResumeDelay'); if (vpnResumeDelay) vpnResumeDelay.value = vpnCfg.resumeDelaySec != null ? vpnCfg.resumeDelaySec : 120;
+  document.querySelectorAll('#vpnSegment .seg').forEach(b => b.classList.toggle('active', b.dataset.mode === (vpnCfg.mode || 'auto')));
   $('tgLinkInline').textContent = tg.link || '—';
 
   updateModeUI(s.settings.winwsMode || 'user');
@@ -513,9 +529,10 @@ window.addEventListener('DOMContentLoaded', () => {
   $('btnStopTg').onclick = () => withBusy($('btnStopTg'), 'Остановка…', async () => { const r = await window.api.stopTg(); if (r.status) renderStatus(r.status); await refreshLogs(); setBanner('TgWsProxy остановлен', 'ok'); });
   $('btnSaveTg').onclick = () => withBusy($('btnSaveTg'), 'Сохранение…', async () => { await saveAndRefresh(); setBanner('Настройки Telegram сохранены', 'ok'); });
   $('btnSaveMon').onclick = () => withBusy($('btnSaveMon'), 'Сохранение…', async () => { await saveAndRefresh(); setBanner('Настройки мониторинга сохранены', 'ok'); });
+  $('btnSaveVpn').onclick = () => withBusy($('btnSaveVpn'), 'Сохранение:', async () => { await saveAndRefresh(); setBanner('Настройки VPN-паузы сохранены', 'ok'); });
   $('btnReloadLogs').onclick = () => refreshLogs();
 
-  ['monInterval','monTimeout','monFail','monCooldown','chkAutoSwitch','chkAutoSelect','chkTgAuto','chkTelemetry','tgHost','tgPort','tgSecret'].forEach(id => {
+  ['monInterval','monTimeout','monFail','monCooldown','chkAutoSwitch','chkAutoSelect','chkTgAuto','chkTelemetry','tgHost','tgPort','tgSecret','vpnAdapters','vpnProcesses','vpnPauseDelay','vpnResumeDelay'].forEach(id => {
     const el = $(id); if (!el) return;
     el.addEventListener('change', scheduleSettingsSave);
   });
