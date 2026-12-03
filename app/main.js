@@ -5,7 +5,7 @@ const { app, BrowserWindow, ipcMain, Menu, screen } = require('electron');
 const { shouldElevate, buildElevateCommand } = require('./main-helpers');
 const { Storage } = require('./src/storage');
 const { listProfiles, parseProfile, ensureUserLists, readGameFilter } = require('./src/profiles');
-const { WinwsManager, isWinwsRunning, isAdmin } = require('./src/winws');
+const { WinwsManager, isAdmin } = require('./src/winws');
 const service = require('./src/service');
 const { TgProxyManager } = require('./src/tgproxy');
 const { Monitor } = require('./src/monitor');
@@ -106,19 +106,42 @@ function getProfiles() {
   return listProfiles(RUNTIME_DIR);
 }
 
+// getStatus is polled every 12 s and attached to the result of every action,
+// and several of its inputs spawn processes or hit the disk. Short-lived
+// caches keep the poll light; mutating handlers drop the cache so their own
+// freshly returned status is accurate.
+const statusCache = new Map();
+function cachedStatus(key, ttlMs, build) {
+  const now = Date.now();
+  const hit = statusCache.get(key);
+  if (hit && now - hit.at < ttlMs) return hit.value;
+  const value = Promise.resolve().then(build);
+  statusCache.set(key, { at: now, value });
+  value.catch(() => statusCache.delete(key));
+  return value;
+}
+function invalidateStatusCache() {
+  statusCache.clear();
+}
+
 async function getStatus() {
   const settings = storage.loadSettings();
-  const profiles = getProfiles();
-  const admin = await isAdmin();
-  const winwsRunning = await isWinwsRunning();
-  const svc = await service.queryService();
-  const svcStrategy = await service.getInstalledStrategy();
-  const tgStatus = await tg.status(settings.tgProxy || { host:'127.0.0.1', port:1080, secret:'' });
-  const stats = storage.loadStats();
+  const profiles = await cachedStatus('profiles', 10 * 1000, () => getProfiles());
+  const admin = await cachedStatus('admin', 30 * 1000, () => isAdmin());
+  const winwsStatus = await cachedStatus('winws', 5 * 1000, () => winws.status());
+  const svc = await cachedStatus('service', 30 * 1000, () => service.queryService());
+  const svcStrategy = await cachedStatus('svcStrategy', 30 * 1000, () => service.getInstalledStrategy());
+  const tgCfg = settings.tgProxy || { host: '127.0.0.1', port: 1080, secret: '' };
+  const tgStatus = await cachedStatus(`tg:${tgCfg.host}:${tgCfg.port}`, 5 * 1000, () => tg.status(tgCfg));
+  const stats = await cachedStatus('stats', 10 * 1000, () => storage.loadStats());
   const mon = monitor ? monitor.getSnapshot() : { running: false };
   let targets = [];
-  try { targets = require('./src/profiles').readTargets(RUNTIME_DIR).filter(t=>t.type==='http').map(t=>({name:t.name,url:t.url})); } catch {}
-  const diagnosticsRows = storage.readRecentDiagnostics(MATRIX_ROWS);
+  try {
+    targets = (await cachedStatus('targets', 30 * 1000, () => require('./src/profiles').readTargets(RUNTIME_DIR)))
+      .filter(t => t.type === 'http').map(t => ({ name: t.name, url: t.url }));
+  } catch {}
+  const gameFilter = await cachedStatus('gameFilter', 30 * 1000, () => readGameFilter(RUNTIME_DIR));
+  const diagnosticsRows = await cachedStatus('diagnostics', 5 * 1000, () => storage.readRecentDiagnostics(MATRIX_ROWS));
   return {
     baseDir: BASE_DIR,
     runtimeDir: RUNTIME_DIR,
@@ -126,7 +149,7 @@ async function getStatus() {
     settings,
     profiles,
     targets,
-    winws: { running: winwsRunning, ...await winws.status() },
+    winws: winwsStatus,
     service: { ...svc, strategy: svcStrategy },
     telegram: tgStatus,
     monitor: mon,
@@ -136,7 +159,7 @@ async function getStatus() {
     invalidProfiles: Object.entries(stats.profiles || {})
       .filter(([, p]) => p && p.invalid === true)
       .map(([name]) => name),
-    gameFilter: readGameFilter(RUNTIME_DIR),
+    gameFilter,
     diagnostics: diagnosticsRows,
     profileMatrix: buildProfileMatrix({
       rows: diagnosticsRows,
@@ -174,6 +197,7 @@ async function applyProfile(profileName, opts = {}) {
   } else {
     storage.log('warn', 'Profile apply failed', { profileName, mode: settings.winwsMode, result, manual: opts.manual !== false });
   }
+  invalidateStatusCache();
   return { ok: !!(result && result.ok), result, status: await getStatus() };
 }
 
@@ -205,6 +229,7 @@ async function stopBypass() {
     try { res2 = await service.stopService(); } catch (e) { res2 = { ok:false, error:e.message }; }
   }
   storage.log('info', 'Bypass stopped', { mode: settings.winwsMode });
+  invalidateStatusCache();
   return { ok: true, user: res1, service: res2, status: await getStatus() };
 }
 
@@ -461,9 +486,10 @@ registerHandler('exportDiagnostics', async () => {
 });
 registerHandler('saveSettings', async (_e, patch) => {
   const cur = storage.loadSettings();
-  const next = { ...cur, ...(patch||{}) , tgProxy: { ...(cur.tgProxy||{}), ...((patch||{}).tgProxy||{}) } };
+  const next = { ...cur, ...(patch||{}) , tgProxy: { ...(cur.tgProxy||{}), ...((patch||{}).tgProxy||{}) }, vpnPause: { ...(cur.vpnPause||{}), ...((patch||{}).vpnPause||{}) } };
   storage.saveSettings(next);
   storage.log('info', 'Settings updated');
+  invalidateStatusCache();
   if (runToken) {
     settingsRestartPending = true;
     storage.log('info', 'Settings restart deferred until full run finishes');
@@ -492,25 +518,30 @@ registerHandler('startService', async (_e, profileName) => {
   const r = await service.installService(p, parsed);
   if (r.ok) { settings.activeProfile = p; settings.lastGoodProfile = p; settings.winwsMode = 'service'; storage.saveSettings(settings); }
   storage.log('info', 'Service install/start requested', { profile: p, ok: r.ok });
+  invalidateStatusCache();
   return { ok: !!r.ok, result: r, status: await getStatus() };
 });
 registerHandler('removeService', async () => {
   const r = await service.removeServicesAndCleanup();
   storage.log('info', 'Service remove requested');
+  invalidateStatusCache();
   return { ok: !!r.ok, result: r, status: await getStatus() };
 });
 registerHandler('startTg', async () => {
   const settings = storage.loadSettings();
   const r = await tg.start(settings.tgProxy);
+  invalidateStatusCache();
   return { ...r, status: await getStatus() };
 });
 registerHandler('stopTg', async () => {
   const r = await tg.stop();
+  invalidateStatusCache();
   return { ...r, status: await getStatus() };
 });
 registerHandler('probeNow', async () => {
   if (!monitor) return { ok:false, error:'monitor not ready' };
   const check = await monitor.probeOnce('manual');
+  invalidateStatusCache();
   return { ok: true, check, status: await getStatus() };
 });
 registerHandler('probeVoiceNow', async () => {
@@ -520,6 +551,7 @@ registerHandler('probeVoiceNow', async () => {
 registerHandler('autoSwitchNow', async () => {
   if (!monitor) return { ok:false };
   const r = await monitor.autoSwitch('manual');
+  invalidateStatusCache();
   return { ...r, status: await getStatus() };
 });
 registerHandler('refreshStatus', async () => await getStatus());
