@@ -592,6 +592,9 @@ registerHandler('runAllProfiles', async () => {
     return redact(result);
   } finally {
     monitor.resume();
+    // If the VPN pause was active before the run, put the monitor back to
+    // sleep: probes through the tunnel would pollute the profile rankings.
+    if (vpnWatcher.pausedByUs && monitor && !monitor.isPaused()) monitor.pause('VPN');
     runToken = null;
     if (settingsRestartPending) {
       settingsRestartPending = false;
