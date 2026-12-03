@@ -79,7 +79,7 @@ class Storage {
     const ts = new Date().toISOString();
     const safeMeta = meta ? redact(meta) : null;
     const line = `[${ts}] [${level}] ${redact(message)}${safeMeta ? ' ' + JSON.stringify(safeMeta) : ''}\n`;
-    try { fs.appendFileSync(this.logFile, line, 'utf8'); } catch {}
+    try { fs.appendFileSync(this.logFile, line, 'utf8'); rotateIfNeeded(this.logFile); } catch {}
     this.appendEvent({ type: 'log', level, message, meta: safeMeta });
     return { ts, level, message, meta: safeMeta };
   }
