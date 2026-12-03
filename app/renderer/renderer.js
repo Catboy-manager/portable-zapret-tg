@@ -297,6 +297,7 @@ function renderStatus(s) {
   const lock = !!(s.settings && s.settings.manualProfileLock);
   const lockBtn = $('btnManualLock'); if (lockBtn) { lockBtn.textContent = lock ? 'Ручной lock: ВКЛ' : 'Ручной lock: ВЫКЛ'; lockBtn.classList.toggle('warn', lock); }
   const lockInfo = $('manualLockInfo'); if (lockInfo) lockInfo.textContent = lock ? `Зафиксирован: ${s.settings.manualProfile || s.settings.activeProfile || '—'}. Автопереключение по деградации пропускается.` : 'Автопереключение разрешено (если включено в настройках).';
+  const lockBanner = $('lockBanner'); if (lockBanner) lockBanner.classList.toggle('hidden', !lock);
   renderDiagnostics(s);
   renderMatrix(s);
 
@@ -502,6 +503,7 @@ window.addEventListener('DOMContentLoaded', () => {
   });
 
     const lockBtn = $('btnManualLock'); if (lockBtn) lockBtn.onclick = () => withBusy(lockBtn, '...', async () => { const r = await window.api.setManualLock(!currentStatus?.settings?.manualProfileLock); if (r.status) renderStatus(r.status); setBanner(r.status?.settings?.manualProfileLock ? 'Ручной lock включён: авто-переключение не будет менять профиль' : 'Ручной lock выключен', 'ok'); });
+    const clearLockBtn = $('btnClearLock'); if (clearLockBtn) clearLockBtn.onclick = () => withBusy(clearLockBtn, '...', async () => { const r = await window.api.setManualLock(false); if (r.status) renderStatus(r.status); setBanner('Ручной lock выключен', 'ok'); });
   $('btnAutoSwitch').onclick = () => withBusy($('btnAutoSwitch'), 'Подбор…', async () => {
     const r = await window.api.autoSwitchNow(); if (r.status) renderStatus(r.status); await refreshLogs();
     setBanner(r.ok ? `Автоподбор применил: ${r.profile}` : (r.reason === 'admin-required' ? 'Автоподбор остановлен: нужны права администратора' : `Автоподбор: ${r.reason || 'не выполнено'}`), r.ok ? 'ok' : 'warn');
