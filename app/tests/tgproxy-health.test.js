@@ -95,6 +95,82 @@ test('healthy check resets degraded counter', async () => {
   assert.equal(manager.unhealthyHits, 0);
 });
 
+test('backoff skips an immediate second restart', async () => {
+  const storage = makeStorage();
+  const manager = new TgProxyManager('runtime', storage, {
+    maxSynSent: 1, // 2 SYN_SENT >= 1 -> degraded
+    restartBackoffBaseMs: 250,
+    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : netstat, stderr: '' }),
+  });
+  let restarts = 0;
+  manager.stop = async () => { restarts++; return { ok: true }; };
+  manager.start = async () => ({ ok: true });
+  await manager.ensureHealthy(); // unhealthy hit 1, no restart yet
+  const first = await manager.ensureHealthy(); // hit 2 -> restart #1
+  assert.equal(first.restarted, true);
+  assert.equal(restarts, 1);
+  await manager.ensureHealthy(); // hit 1 after reset
+  const second = await manager.ensureHealthy(); // hit 2 -> inside backoff window
+  assert.equal(second.restarted, false);
+  assert.equal(second.postponed, true);
+  assert.equal(restarts, 1);
+  assert.ok(storage.events.some(e => e.message === 'TgWsProxy restart postponed by backoff' && e.meta.restartCount === 1));
+});
+
+test('backoff allows restart again after the delay passes and doubles it', async () => {
+  const storage = makeStorage();
+  const manager = new TgProxyManager('runtime', storage, {
+    maxSynSent: 1,
+    restartBackoffBaseMs: 10,
+    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : netstat, stderr: '' }),
+  });
+  let restarts = 0;
+  manager.stop = async () => { restarts++; return { ok: true }; };
+  manager.start = async () => ({ ok: true });
+  await manager.ensureHealthy(); // unhealthy hit 1
+  await manager.ensureHealthy(); // hit 2 -> restart #1 (no backoff on first restart)
+  assert.equal(restarts, 1);
+  await new Promise(r => setTimeout(r, 60)); // > base backoff (10ms)
+  await manager.ensureHealthy(); // hit 1 after reset
+  const second = await manager.ensureHealthy(); // hit 2 -> window elapsed -> restart #2
+  assert.equal(second.restarted, true);
+  assert.equal(restarts, 2);
+  await manager.ensureHealthy(); // hit 1 after reset
+  const third = await manager.ensureHealthy(); // hit 2 -> next window doubled to 20ms, not elapsed
+  assert.equal(third.restarted, false);
+  assert.equal(third.postponed, true);
+  assert.equal(restarts, 2);
+  assert.ok(storage.events.some(e => e.message === 'TgWsProxy restart postponed by backoff' && e.meta.restartCount === 2));
+});
+
+test('healthy check resets restart count and backoff', async () => {
+  const storage = makeStorage();
+  const manager = new TgProxyManager('runtime', storage, {
+    maxSynSent: 1,
+    restartBackoffBaseMs: 60000,
+    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : netstat, stderr: '' }),
+  });
+  let restarts = 0;
+  manager.stop = async () => { restarts++; return { ok: true }; };
+  manager.start = async () => ({ ok: true });
+  await manager.ensureHealthy(); // unhealthy hit 1
+  await manager.ensureHealthy(); // hit 2 -> restart #1 inside a 60s backoff window
+  assert.equal(restarts, 1);
+  await manager.ensureHealthy(); // degraded again, hit 1 (threshold not met, no restart)
+  manager.maxSynSent = 60; // recovered
+  const recovered = await manager.ensureHealthy();
+  assert.equal(recovered.restarted, false);
+  assert.ok(storage.events.some(e => e.message === 'TgWsProxy upstream recovered' && e.meta.restartCount === 1));
+  assert.equal(manager.restartCount, 0);
+  assert.equal(manager.unhealthyHits, 0);
+  manager.maxSynSent = 1; // degrade again
+  const hit = await manager.ensureHealthy(); // unhealthy hit 1, no restart yet
+  assert.equal(hit.restarted, false);
+  const restart = await manager.ensureHealthy(); // hit 2 -> immediate restart, backoff was reset
+  assert.equal(restart.restarted, true);
+  assert.equal(restarts, 2);
+});
+
 test('watchdog restart never writes the proxy secret to logs or events', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapret-watchdog-'));
   const storage = new Storage(dir);

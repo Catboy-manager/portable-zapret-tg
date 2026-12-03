@@ -70,6 +70,10 @@ class TgProxyManager {
     this.run = options.run || defaultRun;
     this.maxSynSent = Number(options.maxSynSent) || 60;
     this.unhealthyHits = 0;
+    this.restartCount = 0; // restarts since last healthy check
+    this.lastRestartAt = 0;
+    this.restartBackoffBaseMs = Number(options.restartBackoffBaseMs) || 5 * 60 * 1000;
+    this.restartBackoffMaxMs = Number(options.restartBackoffMaxMs) || 30 * 60 * 1000;
     this.proc = null;
     this.exeName = 'TgWsProxy_windows.exe';
     this.lastHealth = null;
@@ -111,8 +115,9 @@ class TgProxyManager {
       return { restarted: false, health: this.lastHealth };
     }
     if (health.healthy) {
-      if (this.unhealthyHits) this.storage.log('info', 'TgWsProxy upstream recovered', { afterHits: this.unhealthyHits });
+      if (this.unhealthyHits) this.storage.log('info', 'TgWsProxy upstream recovered', { afterHits: this.unhealthyHits, restartCount: this.restartCount });
       this.unhealthyHits = 0;
+      this.restartCount = 0;
       return { restarted: false, health };
     }
     this.unhealthyHits++;
@@ -121,14 +126,36 @@ class TgProxyManager {
       synSent: health.synSent,
       established: health.established,
       pids: health.pids,
+      restartCount: this.restartCount,
     });
     if (this.unhealthyHits < 2) return { restarted: false, health };
+    if (this.restartCount > 0) {
+      // Escalating backoff: with a persistently broken upstream, restarting
+      // every few minutes drops the user's connections for nothing. Double the
+      // wait with each consecutive restart (5m, 10m, 20m, ... capped at 30m).
+      const delayMs = this.restartBackoffDelayMs();
+      const sinceRestart = Date.now() - this.lastRestartAt;
+      if (sinceRestart < delayMs) {
+        this.storage.log('info', 'TgWsProxy restart postponed by backoff', {
+          restartCount: this.restartCount,
+          nextRestartInSec: Math.max(0, Math.ceil((delayMs - sinceRestart) / 1000)),
+        });
+        return { restarted: false, health, postponed: true };
+      }
+    }
     this.unhealthyHits = 0;
+    this.restartCount++;
+    this.lastRestartAt = Date.now();
     const stopped = await this.stop();
     const cfg = this.storage.loadSettings().tgProxy || { host: '127.0.0.1', port: 1080 };
     const started = await this.start(cfg);
-    this.storage.log('warn', 'TgWsProxy restarted by watchdog', { stopped, started });
+    this.storage.log('warn', 'TgWsProxy restarted by watchdog', { stopped, started, restartCount: this.restartCount });
     return { restarted: true, health, stopped, started };
+  }
+
+  restartBackoffDelayMs() {
+    const step = Math.max(0, this.restartCount - 1);
+    return Math.min(this.restartBackoffBaseMs * 2 ** step, this.restartBackoffMaxMs);
   }
 
   async start(cfg) {
