@@ -214,6 +214,115 @@ test('a lock enabled during an in-flight switch prevents the later profile write
   }
 });
 
+test('degradation tries alternative profiles before the degraded current profile', async () => {
+  const profiles = ['general (A).bat', 'general (B).bat'];
+  const dir = makeRuntime(profiles);
+  const settings = {
+    autoSwitchEnabled: true,
+    cooldownSec: 0,
+    candidateCount: 3,
+    healthTargets: ['YouTubeWeb'],
+    winwsMode: 'user',
+    activeProfile: profiles[0],
+    lastGoodProfile: profiles[0],
+  };
+  const storage = {
+    loadSettings: () => settings,
+    saveSettings: (next) => Object.assign(settings, next),
+    loadStats: () => ({ profiles: {} }),
+    saveStats: () => {},
+    readRecentDiagnostics: () => [],
+    log: () => {},
+    appendEvent: () => {},
+    recordDiagnostics: () => {},
+  };
+  const applied = [];
+  const monitor = new Monitor({
+    runtimeDir: dir,
+    storage,
+    winws: {
+      stopUser: async () => ({ ok: true }),
+      startUser: async (profile) => { applied.push(profile); return { ok: true }; },
+    },
+    service: { stopService: async () => ({ ok: true }) },
+    voice: { isActive: () => false },
+    emit: () => {},
+  });
+  monitor.probeOnce = async () => ({
+    overallOk: false,
+    okCount: 0,
+    total: 1,
+    failedTargets: ['YouTubeWeb'],
+    ts: new Date().toISOString(),
+  });
+
+  const realSetTimeout = global.setTimeout;
+  global.setTimeout = (fn, _ms, ...args) => realSetTimeout(fn, 0, ...args);
+  try {
+    const result = await monitor.autoSwitch('degradation');
+    assert.equal(result.ok, false);
+    // The degraded current profile is proven bad for this check; alternatives go
+    // first and the current profile is only retried as a last-resort soft restart.
+    assert.deepEqual(applied, [profiles[1], profiles[0]]);
+  } finally {
+    global.setTimeout = realSetTimeout;
+  }
+});
+
+test('manual auto-switch still tries the current profile first', async () => {
+  const profiles = ['general (A).bat', 'general (B).bat'];
+  const dir = makeRuntime(profiles);
+  const settings = {
+    autoSwitchEnabled: true,
+    cooldownSec: 0,
+    candidateCount: 3,
+    healthTargets: ['YouTubeWeb'],
+    winwsMode: 'user',
+    activeProfile: profiles[0],
+    lastGoodProfile: profiles[0],
+  };
+  const storage = {
+    loadSettings: () => settings,
+    saveSettings: (next) => Object.assign(settings, next),
+    loadStats: () => ({ profiles: {} }),
+    saveStats: () => {},
+    readRecentDiagnostics: () => [],
+    log: () => {},
+    appendEvent: () => {},
+    recordDiagnostics: () => {},
+  };
+  const applied = [];
+  const monitor = new Monitor({
+    runtimeDir: dir,
+    storage,
+    winws: {
+      stopUser: async () => ({ ok: true }),
+      startUser: async (profile) => { applied.push(profile); return { ok: true }; },
+    },
+    service: { stopService: async () => ({ ok: true }) },
+    voice: { isActive: () => false },
+    emit: () => {},
+  });
+  monitor.probeOnce = async () => ({
+    overallOk: true,
+    okCount: 1,
+    total: 1,
+    failedTargets: [],
+    ts: new Date().toISOString(),
+  });
+
+  const realSetTimeout = global.setTimeout;
+  global.setTimeout = (fn, _ms, ...args) => realSetTimeout(fn, 0, ...args);
+  try {
+    const result = await monitor.autoSwitch('manual');
+    assert.equal(result.ok, true);
+    assert.equal(result.profile, profiles[0]);
+    assert.deepEqual(applied, [profiles[0]]);
+  } finally {
+    global.setTimeout = realSetTimeout;
+  }
+});
+
 test('auto-switch records a checked candidate as the last good profile', async () => {
   const profiles = ['general (A).bat', 'general (B).bat'];
   const dir = makeRuntime(profiles);
@@ -248,7 +357,9 @@ test('auto-switch records a checked candidate as the last good profile', async (
   let probes = 0;
   monitor.probeOnce = async () => {
     probes += 1;
-    const ok = probes === 2;
+    // Degradation tries the ranked alternative first; it passes this check and
+    // must be committed as the new active/last-good profile.
+    const ok = probes === 1;
     return {
       overallOk: ok,
       okCount: ok ? 1 : 0,

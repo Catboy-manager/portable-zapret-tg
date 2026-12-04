@@ -465,8 +465,15 @@ class Monitor {
 
     const prev = settings.activeProfile;
     const rankedNames = ranked.map(x => x.name);
-    const candidates = [prev, ...rankedNames.filter(p => p !== prev)].filter(Boolean);
-    // If manual auto-switch requested, try current first but allow alternatives.
+    const alternatives = rankedNames.filter(p => p !== prev);
+    // A manual pick/auto-pick keeps the current profile first (re-applying it is
+    // the cheapest, least disruptive option). A degradation switch is different:
+    // the current profile already failed the check, so trying it first both hides
+    // better candidates and can "succeed" on the same stale profile. Put it last
+    // as a last-resort soft restart and try the ranked alternatives first.
+    const candidates = (reason === 'degradation'
+      ? [...alternatives, prev]
+      : [prev, ...alternatives]).filter(Boolean);
     if (!candidates.length) {
       this.recordDiagnostic('profile_decision', { decision: 'no-candidates', reason, from: prev, candidates: ranked });
       return { ok: false, reason: 'no candidates' };
