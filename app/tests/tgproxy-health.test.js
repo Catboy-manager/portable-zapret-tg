@@ -25,13 +25,25 @@ function makeStorage() {
   };
 }
 
-function makeManager(output, maxSynSent = 60) {
+function netstatLines(synSent, established, pid = 21680) {
+  const lines = [];
+  for (let i = 0; i < synSent; i++) {
+    lines.push(`  TCP    192.0.2.11   ${60000 + i}   104.21.33.146   443    SYN_SENT    ${pid}`);
+  }
+  for (let i = 0; i < established; i++) {
+    lines.push(`  TCP    192.0.2.11   ${61000 + i}   149.154.167.220  443    ESTABLISHED ${pid}`);
+  }
+  return lines.join('\n');
+}
+
+function makeManager(output = netstat, maxSynSent = 60, options = {}) {
   const storage = makeStorage();
   const manager = new TgProxyManager('runtime', storage, {
     maxSynSent,
+    ...options,
     run: async (cmd) => ({
       ok: true,
-      stdout: cmd === 'tasklist' ? tasklist : netstat,
+      stdout: cmd === 'tasklist' ? tasklist : (typeof output === 'function' ? output() : output),
       stderr: '',
     }),
   });
@@ -70,8 +82,35 @@ test('idle proxy with no upstream connections is healthy', async () => {
   assert.equal(health.healthy, true);
 });
 
+test('busy proxy that still completes handshakes is healthy above the SYN threshold', async () => {
+  // Live logs show normal Telegram churn well above 60 SYN_SENT while the
+  // proxy keeps dozens of upstream connections established.
+  const { manager } = makeManager(netstatLines(200, 90), 60);
+  const health = await manager.upstreamHealth();
+  assert.equal(health.synSent, 200);
+  assert.equal(health.established, 90);
+  assert.equal(health.healthy, true);
+});
+
+test('a SYN pile-up with no established upstream is degraded', async () => {
+  const { manager } = makeManager(netstatLines(200, 0), 60);
+  const health = await manager.upstreamHealth();
+  assert.equal(health.synSent, 200);
+  assert.equal(health.established, 0);
+  assert.equal(health.healthy, false);
+});
+
+test('watchdog leaves a busy productive proxy running', async () => {
+  const { manager } = makeManager(netstatLines(200, 90), 60);
+  let restarts = 0;
+  manager.stop = async () => { restarts++; return { ok: true }; };
+  manager.start = async () => ({ ok: true });
+  for (let i = 0; i < 10; i++) await manager.ensureHealthy();
+  assert.equal(restarts, 0);
+});
+
 test('ensureHealthy waits for two degraded checks before restarting', async () => {
-  const { manager, storage } = makeManager(netstat, 1); // 2 SYN_SENT >= 1 -> degraded
+  const { manager, storage } = makeManager(netstatLines(2, 0), 1); // 2 SYN_SENT >= 1, none established -> degraded
   let restarts = 0;
   manager.stop = async () => { restarts++; return { ok: true }; };
   manager.start = async () => { return { ok: true }; };
@@ -85,11 +124,12 @@ test('ensureHealthy waits for two degraded checks before restarting', async () =
 });
 
 test('healthy check resets degraded counter', async () => {
-  const { manager } = makeManager(netstat, 1);
+  let output = netstatLines(80, 0);
+  const { manager } = makeManager(() => output, 60);
   manager.stop = async () => ({ ok: true });
   manager.start = async () => ({ ok: true });
   await manager.ensureHealthy(); // unhealthy hit 1
-  manager.maxSynSent = 60;       // recovered
+  output = netstatLines(200, 90); // recovered: handshakes complete again
   const recovered = await manager.ensureHealthy();
   assert.equal(recovered.restarted, false);
   assert.equal(manager.unhealthyHits, 0);
@@ -100,7 +140,7 @@ test('backoff skips an immediate second restart', async () => {
   const manager = new TgProxyManager('runtime', storage, {
     maxSynSent: 1, // 2 SYN_SENT >= 1 -> degraded
     restartBackoffBaseMs: 250,
-    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : netstat, stderr: '' }),
+    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : netstatLines(80, 0), stderr: '' }),
   });
   let restarts = 0;
   manager.stop = async () => { restarts++; return { ok: true }; };
@@ -122,7 +162,7 @@ test('backoff allows restart again after the delay passes and doubles it', async
   const manager = new TgProxyManager('runtime', storage, {
     maxSynSent: 1,
     restartBackoffBaseMs: 10,
-    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : netstat, stderr: '' }),
+    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : netstatLines(80, 0), stderr: '' }),
   });
   let restarts = 0;
   manager.stop = async () => { restarts++; return { ok: true }; };
@@ -143,32 +183,58 @@ test('backoff allows restart again after the delay passes and doubles it', async
   assert.ok(storage.events.some(e => e.message === 'TgWsProxy restart postponed by backoff' && e.meta.restartCount === 2));
 });
 
-test('healthy check resets restart count and backoff', async () => {
+test('a brief healthy check does not reset the escalating restart backoff', async () => {
   const storage = makeStorage();
+  let output = netstatLines(80, 0);
   const manager = new TgProxyManager('runtime', storage, {
-    maxSynSent: 1,
+    maxSynSent: 60,
     restartBackoffBaseMs: 60000,
-    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : netstat, stderr: '' }),
+    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : output, stderr: '' }),
   });
   let restarts = 0;
   manager.stop = async () => { restarts++; return { ok: true }; };
   manager.start = async () => ({ ok: true });
   await manager.ensureHealthy(); // unhealthy hit 1
-  await manager.ensureHealthy(); // hit 2 -> restart #1 inside a 60s backoff window
+  await manager.ensureHealthy(); // hit 2 -> restart #1
   assert.equal(restarts, 1);
-  await manager.ensureHealthy(); // degraded again, hit 1 (threshold not met, no restart)
-  manager.maxSynSent = 60; // recovered
+  assert.equal(manager.restartCount, 1);
+  // A single healthy sample right after a restart must not reset the
+  // escalation, otherwise a flapping upstream restarts forever at the base
+  // delay. Only sustained health (a full backoff window) clears it.
+  output = netstatLines(200, 90);
+  await manager.ensureHealthy();
+  assert.equal(manager.restartCount, 1);
+  // Degrade again inside the backoff window: the next restart is postponed.
+  output = netstatLines(80, 0);
+  await manager.ensureHealthy(); // hit 1
+  const second = await manager.ensureHealthy(); // hit 2
+  assert.equal(second.restarted, false);
+  assert.equal(second.postponed, true);
+  assert.equal(restarts, 1);
+});
+
+test('a healthy check after the backoff window resets restart count', async () => {
+  const storage = makeStorage();
+  let output = netstatLines(80, 0);
+  const manager = new TgProxyManager('runtime', storage, {
+    maxSynSent: 60,
+    restartBackoffBaseMs: 1000,
+    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : output, stderr: '' }),
+  });
+  let restarts = 0;
+  manager.stop = async () => { restarts++; return { ok: true }; };
+  manager.start = async () => ({ ok: true });
+  await manager.ensureHealthy(); // unhealthy hit 1
+  await manager.ensureHealthy(); // hit 2 -> restart #1
+  assert.equal(restarts, 1);
+  await manager.ensureHealthy(); // degraded again, hit 1 (no restart yet)
+  manager.lastRestartAt = Date.now() - 2000; // healthy long enough to clear
+  output = netstatLines(200, 90);
   const recovered = await manager.ensureHealthy();
   assert.equal(recovered.restarted, false);
   assert.ok(storage.events.some(e => e.message === 'TgWsProxy upstream recovered' && e.meta.restartCount === 1));
   assert.equal(manager.restartCount, 0);
   assert.equal(manager.unhealthyHits, 0);
-  manager.maxSynSent = 1; // degrade again
-  const hit = await manager.ensureHealthy(); // unhealthy hit 1, no restart yet
-  assert.equal(hit.restarted, false);
-  const restart = await manager.ensureHealthy(); // hit 2 -> immediate restart, backoff was reset
-  assert.equal(restart.restarted, true);
-  assert.equal(restarts, 2);
 });
 
 test('watchdog restart never writes the proxy secret to logs or events', async () => {
@@ -177,7 +243,7 @@ test('watchdog restart never writes the proxy secret to logs or events', async (
   const secret = 'WATCHDOG_SECRET';
   const manager = new TgProxyManager('runtime', storage, {
     maxSynSent: 1,
-    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : netstat, stderr: '' }),
+    run: async (cmd) => ({ ok: true, stdout: cmd === 'tasklist' ? tasklist : netstatLines(80, 0), stderr: '' }),
   });
   manager.stop = async () => ({ ok: true });
   manager.start = async () => ({ ok: true, status: { secret, link: `https://t.me/proxy?secret=${secret}` } });

@@ -98,10 +98,14 @@ class TgProxyManager {
       const netstat = await this.run('netstat');
       counts = countProxyUpstream(netstat.stdout, pids);
     }
-    // Idle proxy legitimately has zero upstream connections; only a pile-up of
-    // unanswered SYNs indicates a broken upstream. Requiring established > 0
-    // would restart an idle proxy in a loop.
-    const healthy = pids.length > 0 && counts.synSent < this.maxSynSent;
+    // A proxy under normal Telegram load routinely has >100 SYN_SENT while it
+    // keeps dozens of upstream connections ESTABLISHED; that is healthy churn,
+    // not a failure. Only a SYN pile-up with *no* completed handshakes points
+    // to a dead upstream. Treating a busy-but-productive proxy as degraded
+    // restarts it every few minutes and drops working connections.
+    const idle = counts.synSent < this.maxSynSent;
+    const finishedHandshakes = counts.established > 0;
+    const healthy = pids.length > 0 && (idle || finishedHandshakes);
     this.lastHealth = { pids, ...counts, healthy, checkedAt: new Date().toISOString() };
     return this.lastHealth;
   }
@@ -117,7 +121,13 @@ class TgProxyManager {
     if (health.healthy) {
       if (this.unhealthyHits) this.storage.log('info', 'TgWsProxy upstream recovered', { afterHits: this.unhealthyHits, restartCount: this.restartCount });
       this.unhealthyHits = 0;
-      this.restartCount = 0;
+      // A single good sample right after a restart does not prove the upstream
+      // is fixed. Keep the escalating backoff until the proxy has stayed
+      // healthy for a full base window, otherwise a flapping upstream restarts
+      // at the base delay forever.
+      if (this.restartCount > 0 && Date.now() - this.lastRestartAt >= this.restartBackoffBaseMs) {
+        this.restartCount = 0;
+      }
       return { restarted: false, health };
     }
     this.unhealthyHits++;
