@@ -50,8 +50,8 @@ test('run progress is emitted to the renderer', () => {
 });
 
 test('monitor pause/resume gates normal ticks', () => {
-  assert.match(monitor, /pause\(\)/);
-  assert.match(monitor, /resume\(\)/);
+  assert.match(monitor, /pause\(reason\)/);
+  assert.match(monitor, /resume\(reason\)/);
   assert.match(monitor, /this\.paused/);
 });
 
