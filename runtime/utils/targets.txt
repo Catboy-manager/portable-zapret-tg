@@ -31,7 +31,8 @@ CloudflareCDN         = "https://cdnjs.cloudflare.com"
 
 ### RuTracker
 RuTrackerMain         = "https://rutracker.org/forum/index.php"
-RuTrackerStatic       = "https://static.rutracker.cc"
+# Cloudflare hangs on the bare static-host root; probe a real asset instead.
+RuTrackerStatic       = "https://static.rutracker.cc/templates/v1/images/folder_big_3.gif"
 
 ### Public DNS (PING-only)
 CloudflareDNS1111     = "PING:1.1.1.1"

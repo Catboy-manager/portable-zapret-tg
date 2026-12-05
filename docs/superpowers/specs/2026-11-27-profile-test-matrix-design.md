@@ -88,7 +88,7 @@ Replace root/placeholder probe URLs with concrete endpoints:
 - `YouTubeVideoRedirect`: `https://redirector.googlevideo.com`
 - `YouTubeImage`: `https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg`
 - `RuTrackerMain`: `https://rutracker.org/forum/index.php`
-- `RuTrackerStatic`: `https://static.rutracker.cc`
+- `RuTrackerStatic`: `https://static.rutracker.cc/templates/v1/images/folder_big_3.gif` — the bare static-host root hangs behind Cloudflare, so the probe requests a real asset instead.
 
 `YouTubeShort` is removed from the default `healthTargets` because a short link always answers 303 and would now be a permanent false failure; the target remains in `targets.txt` for manual use.
 
