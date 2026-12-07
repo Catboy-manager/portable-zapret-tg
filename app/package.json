@@ -1,7 +1,7 @@
 {
   "name": "portable-zapret-tg",
-  "version": "1.2.5",
-  "description": "Portable controller for zapret (winws) and TgWsProxy with quiet auto-switching",
+  "version": "1.3.0",
+  "description": "Portable controller for zapret (winws2/winws) and TgWsProxy with quiet auto-switching",
   "main": "main.js",
   "author": "local",
   "license": "MIT",
