@@ -18,10 +18,18 @@ async function isAdmin() {
   return !!r.ok;
 }
 
+// Zapret 2.x ships winws2.exe (Lua engine); older runtime bundles use
+// winws.exe. Keep both so an in-place upgrade never leaves a stray engine
+// undetected.
+const WINWS_IMAGES = ['winws2.exe', 'winws.exe'];
+
 async function isWinwsRunning() {
-  const r = await exec('tasklist.exe', ['/FI', 'IMAGENAME eq winws.exe', '/FO', 'CSV', '/NH']);
-  const out = (r.stdout || '').toLowerCase();
-  return out.includes('winws.exe');
+  for (const image of WINWS_IMAGES) {
+    const r = await exec('tasklist.exe', ['/FI', `IMAGENAME eq ${image}`, '/FO', 'CSV', '/NH']);
+    const out = (r.stdout || '').toLowerCase();
+    if (out.includes(image)) return true;
+  }
+  return false;
 }
 
 class WinwsManager {
@@ -54,7 +62,7 @@ class WinwsManager {
       return { ok: false, message: msg, code: 'NO_ADMIN', requiresAdmin: true };
     }
     if (!this.existsSync(parsed.exe)) {
-      const msg = 'winws.exe не найден: ' + parsed.exe;
+      const msg = 'Движок обхода не найден: ' + parsed.exe;
       this.storage.log('error', 'winws missing', { profile, exe: parsed.exe });
       return { ok: false, message: msg, code: 'MISSING_EXE' };
     }
@@ -89,7 +97,7 @@ class WinwsManager {
           this.proc = null; this.mode = 'stopped';
           const isAccess = err.code === 'EACCES' || err.code === 'EPERM' || /access/i.test(err.message || '');
           const msg = isAccess
-            ? 'Нет доступа к winws.exe (EACCES). Запустите приложение от имени администратора и проверьте антивирус/блокировку файла.'
+            ? 'Нет доступа к движку обхода (EACCES). Запустите приложение от имени администратора и проверьте антивирус/блокировку файла.'
             : err.message;
           done(false, msg, { code: err.code, requiresAdmin: isAccess });
         });
@@ -127,8 +135,8 @@ class WinwsManager {
         this.proc.kill();
       }
     } catch {}
-    // ensure no stray instances
-    await exec('taskkill.exe', ['/IM', 'winws.exe', '/F']);
+    // ensure no stray instances of either engine
+    await exec('taskkill.exe', ['/IM', 'winws2.exe', '/IM', 'winws.exe', '/F']);
     this.proc = null;
     this.mode = 'stopped';
     this.storage.log('info', 'winws stopped (user mode)');
@@ -136,7 +144,7 @@ class WinwsManager {
   }
 
   async killAll() {
-    await exec('taskkill.exe', ['/IM', 'winws.exe', '/F']);
+    await exec('taskkill.exe', ['/IM', 'winws2.exe', '/IM', 'winws.exe', '/F']);
     return { ok: true };
   }
 }

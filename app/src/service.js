@@ -71,10 +71,13 @@ async function deleteService() {
 }
 
 function buildBinPathValue(parsed) {
-  // sc expects: binPath= "\"C:\path\winws.exe\" arg1 arg2"
+  // sc expects: binPath= "\"C:\path\winws2.exe\" arg1 arg2"
   // The value itself is the command line with quoted exe path.
+  // winws2 starts in the service's working directory (system32), so ask it to
+  // switch to its own folder before loading the Lua blobs and lists.
+  const chdir = parsed.engine === 'winws2.exe' ? '--chdir' : '';
   const args = parsed.argsString || '';
-  return `\\"${parsed.exe}\\"${args ? ' ' + args : ''}`;
+  return `\\"${parsed.exe}\\"${chdir ? ' ' + chdir : ''}${args ? ' ' + args : ''}`;
 }
 
 function isAccessDenied(res) {
@@ -84,7 +87,7 @@ function isAccessDenied(res) {
 
 async function installService(profileName, parsed) {
   await tcpEnable();
-  await run('taskkill.exe', ['/IM', 'winws.exe', '/F'], 10000);
+  await run('taskkill.exe', ['/IM', 'winws2.exe', '/IM', 'winws.exe', '/F'], 10000);
   await deleteService();
 
   const binPathValue = buildBinPathValue(parsed);
@@ -155,7 +158,7 @@ async function startService() {
 async function removeServicesAndCleanup() {
   await stopService();
   await deleteService();
-  await run('taskkill.exe', ['/IM', 'winws.exe', '/F'], 10000);
+  await run('taskkill.exe', ['/IM', 'winws2.exe', '/IM', 'winws.exe', '/F'], 10000);
   await run('sc.exe', ['stop', 'WinDivert'], 10000);
   await delay(500);
   await run('sc.exe', ['delete', 'WinDivert'], 10000);

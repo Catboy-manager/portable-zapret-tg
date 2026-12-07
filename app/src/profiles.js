@@ -1,6 +1,64 @@
 const fs = require('fs');
 const path = require('path');
 
+const ENGINE_RE = /winws2?\.exe/i;
+
+// Mirrors the YouTube WS modes in runtime/service.bat. The default is
+// ws-disorder both there and here when the settings file is absent.
+const YOUTUBE_WS_MODES = {
+  'ws-fake': {
+    actions: '--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero',
+    extra: '--blob=gz:0x00000000',
+  },
+  'ws-disorder': {
+    actions: '--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero',
+    extra: '',
+  },
+  'ws-disorder2': {
+    actions: '--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero',
+    extra: '',
+  },
+};
+
+function readYoutubeWS(runtimeDir) {
+  const file = path.join(runtimeDir, 'utils', 'youtube_ws.enabled');
+  let requested = 'ws-disorder';
+  if (fs.existsSync(file)) {
+    requested = '';
+    try {
+      for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+        const m = raw.trim().match(/^mode=([a-z][a-z0-9-]*)$/i);
+        if (m) requested = m[1].toLowerCase();
+      }
+    } catch {}
+  }
+  const mode = YOUTUBE_WS_MODES[requested];
+  if (!mode) return { mode: 'disabled', options: '', profile: '' };
+  const lua = (name) => `@"${path.join(runtimeDir, 'lua', name)}"`;
+  const options = [
+    '--wf-tcp-empty=1',
+    '--ipcache-hostname=1',
+    `--lua-init=${lua('wssize-compensate.lua')}`,
+    `--lua-init=${lua('wssize-retry.lua')}`,
+    mode.extra,
+  ].filter(Boolean).join(' ');
+  const profile = [
+    '--name=GooglevideoWS',
+    '--filter-tcp=443',
+    '--hostlist-domains=googlevideo.com',
+    '--payload=all',
+    '--in-range=-s1',
+    '--lua-desync=wssize_first_retry',
+    '--lua-desync=wssize_compensate',
+    '--in-range=x',
+    '--lua-desync=wssize:wsize=1:scale=1',
+    '--payload=tls_client_hello',
+    mode.actions,
+    '--new',
+  ].join(' ');
+  return { mode: requested, options, profile };
+}
+
 function readGameFilter(runtimeDir) {
   const file = path.join(runtimeDir, 'utils', 'game_filter.enabled');
   const res = { mode: 'disabled', tcp: '1024-65535', udp: '1024-65535' };
@@ -64,26 +122,30 @@ function readTargets(runtimeDir) {
 }
 
 function extractWinwsCommand(text) {
-  // join caret continuations
   const rawLines = text.split(/\r?\n/);
-  const lines = [];
   for (let i = 0; i < rawLines.length; i++) {
-    let line = rawLines[i];
-    while (line.trimEnd().endsWith('^') && i + 1 < rawLines.length) {
-      line = line.trimEnd().slice(0, -1) + ' ' + rawLines[++i].trimStart();
+    const line = rawLines[i];
+    const match = ENGINE_RE.exec(line);
+    if (!match) continue;
+
+    // The launcher spans several physical lines. Blank lines between flag
+    // groups are skipped: cmd's `start` treats them as empty arguments, and
+    // they carry no flags. A line without a trailing caret ends the block.
+    const parts = [];
+    let current = line.slice(match.index + match[0].length).replace(/^\s*"?\s*/, '');
+    let j = i;
+    for (;;) {
+      const trimmed = current.trimEnd();
+      const continues = trimmed.endsWith('^');
+      const content = continues ? trimmed.slice(0, -1) : current;
+      if (content.trim()) parts.push(content.trim());
+      if (!continues) break;
+      j += 1;
+      while (j < rawLines.length && !rawLines[j].trim()) j += 1;
+      if (j >= rawLines.length) break;
+      current = rawLines[j];
     }
-    lines.push(line);
-  }
-  for (const line of lines) {
-    if (/winws\.exe/i.test(line)) {
-      const idx = line.toLowerCase().indexOf('winws.exe');
-      if (idx >= 0) {
-        // take after winws.exe" or winws.exe
-        let rest = line.slice(idx + 'winws.exe'.length);
-        rest = rest.replace(/^\s*"?\s*/, ''); // remove leading quote/space after exe
-        return rest.trim();
-      }
-    }
+    return { exeName: match[0].toLowerCase(), command: parts.join(' ') };
   }
   return null;
 }
@@ -94,9 +156,9 @@ function splitArgs(str) {
   let inQ = false;
   for (let i = 0; i < str.length; i++) {
     const c = str[i];
-    if (c === '"') { inQ = !inQ; cur += c; }
-    else if (!inQ && /\s/.test(c)) { if (cur) { out.push(cur); cur = ''; } }
-    else { cur += c; }
+    if (c === '"') { inQ = !inQ; continue; }
+    if (!inQ && /\s/.test(c)) { if (cur) { out.push(cur); cur = ''; } continue; }
+    cur += c;
   }
   if (cur) out.push(cur);
   return out;
@@ -105,11 +167,14 @@ function splitArgs(str) {
 function parseProfile(profilePath, runtimeDir) {
   const text = fs.readFileSync(profilePath, 'utf8');
   const gf = readGameFilter(runtimeDir);
+  const ws = readYoutubeWS(runtimeDir);
   const root = runtimeDir.endsWith(path.sep) ? runtimeDir : runtimeDir + path.sep;
   const bin = path.join(runtimeDir, 'bin') + path.sep;
   const lists = path.join(runtimeDir, 'lists') + path.sep;
-  let cmd = extractWinwsCommand(text);
-  if (!cmd) throw new Error('winws.exe command not found in ' + profilePath);
+  const lua = path.join(runtimeDir, 'lua') + path.sep;
+  const extracted = extractWinwsCommand(text);
+  if (!extracted) throw new Error('winws/winws2 command not found in ' + profilePath);
+  let cmd = extracted.command;
 
   const replacements = new Map([
     ['%~dp0', root],
@@ -118,6 +183,10 @@ function parseProfile(profilePath, runtimeDir) {
     ['%BIN_PATH%', bin],
     ['%LISTS%', lists],
     ['%LISTS_PATH%', lists],
+    ['%LUA%', lua],
+    ['%LUA_PATH%', lua],
+    ['%YoutubeWSOptions%', ws.options],
+    ['%YoutubeWSProfile%', ws.profile],
     ['%GameFilter%', gf.allVal],
     ['%GameFilterTCP%', gf.tcpVal],
     ['%GameFilterUDP%', gf.udpVal],
@@ -128,30 +197,9 @@ function parseProfile(profilePath, runtimeDir) {
   // cleanup any remaining simple %~dp0-like forms
   cmd = cmd.replace(/%~dp0/gi, root);
 
-  const tokens = splitArgs(cmd);
-  const args = [];
-  for (let t of tokens) {
-    if (!t) continue;
-    let arg = t.trim();
-    // strip outer quotes around whole token
-    if (arg.length >= 2 && arg.startsWith('"') && arg.endsWith('"')) arg = arg.slice(1, -1);
-    // strip quotes around --flag="value" or --flag=value"..." artifacts
-    const eq = arg.indexOf('=');
-    if (eq >= 0) {
-      const k = arg.slice(0, eq + 1);
-      let v = arg.slice(eq + 1);
-      if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
-      v = v.replace(/^"+|"+$/g, '');
-      arg = k + v;
-    } else {
-      arg = arg.replace(/^"+|"+$/g, '');
-    }
-    // drop empty/stray tokens
-    if (!arg || arg === '^') continue;
-    args.push(arg);
-  }
+  const args = splitArgs(cmd).filter(Boolean);
 
-  const exe = path.join(runtimeDir, 'bin', 'winws.exe');
+  const exe = path.join(runtimeDir, 'bin', extracted.exeName);
   // build a windows-safe commandline string for sc/service usage
   const quote = (s) => {
     if (s === '') return '""';
@@ -159,7 +207,15 @@ function parseProfile(profilePath, runtimeDir) {
     return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/,'$1$1') + '"';
   };
   const argsString = args.map(quote).join(' ');
-  return { exe, args, argsString, gameFilter: gf, profileName: path.basename(profilePath) };
+  return {
+    exe,
+    args,
+    argsString,
+    gameFilter: gf,
+    profileName: path.basename(profilePath),
+    engine: extracted.exeName,
+    youtubeWS: ws.mode,
+  };
 }
 
 function ensureUserLists(runtimeDir) {
@@ -173,4 +229,4 @@ function ensureUserLists(runtimeDir) {
   ensure('list-exclude-user.txt', '# user exclude hostlist\n');
 }
 
-module.exports = { listProfiles, readTargets, parseProfile, readGameFilter, ensureUserLists };
+module.exports = { listProfiles, readTargets, parseProfile, readGameFilter, readYoutubeWS, ensureUserLists };

@@ -1,16 +1,16 @@
 # Portable Zapret + TgWsProxy Controller
 
-Портативное десктоп-приложение (Electron) для Windows, объединяющее обход из набора **zapret-discord-youtube** (`bin/winws.exe` + WinDivert, профили `general*.bat`, списки `lists/*`) и внешний **TgWsProxy_windows.exe** (локальный MTProto `127.0.0.1:1080`).
+Портативное десктоп-приложение (Electron) для Windows, объединяющее обход из набора **zapret-discord-youtube 2.0.0** (`bin/winws2.exe` + Lua-профили + WinDivert, профили `general*.bat`, списки `lists/*`) и внешний **TgWsProxy_windows.exe** (локальный MTProto `127.0.0.1:1080`).
 
 ## Что делает
-- Управляет `winws.exe` в **пользовательском режиме** или как **служба Windows** (логика аналогична `service.bat`: разбор выбранного `general*.bat` → аргументы winws → `sc create/start`, запись стратегии в реестр службы).
+- Управляет `winws2.exe` в **пользовательском режиме** или как **служба Windows** (логика аналогична `service.bat`: разбор выбранного `general*.bat`, включая `--lua-init`/`--lua-desync` и профиль YouTube WS → аргументы winws2 → `sc create/start`, запись стратегии в реестр службы). Для совместимости со старыми сборками поддерживается и `winws.exe`.
 - Запускает/останавливает `TgWsProxy_windows.exe` как внешний процесс и показывает локальный endpoint/ссылку `t.me/proxy?...`.
 - **Тихий мониторинг** (лёгкие HTTP/TLS-пробы целей Discord/YouTube/Google, без остановки winws) и **редкое автопереключение** при устойчивой деградации: пробует 2–3 лучших кандидата, быстрый откат, cooldown. Полный разрывающий прогон `test zapret.ps1` не используется.
 - **VPN-пауза**: пока активен VPN-туннель (WireGuard, Clash/mihomo, sing-box, …), WinDivert ломает его — приложение само останавливает обход, ставит мониторинг на паузу, а когда VPN пропал и не появлялся заданное время, возвращает последний профиль. Списки адаптеров/процессов настраиваются; Radmin VPN и другие LAN-VPN в список по умолчанию не входят.
 - Хранит **настройки, историю проверок и логи** внутри этой папки (`config/`, `history/`, `logs/`) — портативно.
 
 ## Структура
-- `runtime/` — копия нужных компонентов: `bin/`, `lists/` (все general/google/ipset, user и exclude), все `general*.bat`, `service.bat` (референс), `TgWsProxy_windows.exe`, `utils/targets.txt`.
+- `runtime/` — копия нужных компонентов: `bin/`, `lua/`, `lists/` (все general/google/ipset, user и exclude), все `general*.bat`, `service.bat` (референс), `TgWsProxy_windows.exe`, `utils/targets.txt`. Рантайм синхронизирован с upstream **zapret-discord-youtube 2.0.0**; сохранены локальные дополнения: RuTracker в `list-general.txt`, пользовательские списки и расширенные цели проверки.
 - `app/` — Electron-приложение (UI + логика оркестрации/мониторинга).
 - `config/`, `history/`, `logs/` — состояние, статистика, логи.
 
