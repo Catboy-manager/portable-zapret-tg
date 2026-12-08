@@ -3,11 +3,19 @@ const $ = (id) => document.getElementById(id);
 let currentStatus = null;
 let pendingSettingsTimer = null;
 let diagFilter = 'all';
+let matrixFilter = 'all';
+let matrixSort = 'best';
 let lastBannerKind = 'info';
 let pendingClickMeta = null;
 let runActive = false;
 let unsubscribeRunProgress = null;
 let unsubscribeUpdateProgress = null;
+
+const ONBOARDING_KEY = 'zaprettg.onboarding.dismissed';
+
+function onboardingDismissed() {
+  try { return localStorage.getItem(ONBOARDING_KEY) === '1'; } catch { return false; }
+}
 
 function sendClickTelemetry() {
   if (!pendingClickMeta || !window.api || !window.api.trackUi) return;
@@ -187,13 +195,17 @@ function renderMatrix(s) {
   const matrix = s && s.profileMatrix;
   const targets = (matrix && matrix.targets) || [];
   const profiles = (matrix && matrix.profiles) || [];
+  const active = s && s.settings && s.settings.activeProfile;
+  const invalid = new Set(Array.isArray(s && s.invalidProfiles) ? s.invalidProfiles : []);
   head.innerHTML = '<th>Профиль</th>' + targets.map(t => `<th title="${esc(t)}">${esc(t)}</th>`).join('');
-  if (!profiles.length) {
-    body.innerHTML = `<tr><td class="diag-empty" colspan="${targets.length + 1}">Нет данных</td></tr>`;
+  const visible = window.MatrixView
+    ? window.MatrixView.filterAndSort(profiles, { filter: matrixFilter, sort: matrixSort, invalid: [...invalid] })
+    : profiles;
+  if (!visible.length) {
+    const reason = profiles.length ? 'Нет профилей для выбранного фильтра' : 'Нет данных';
+    body.innerHTML = `<tr><td class="diag-empty" colspan="${targets.length + 1}">${reason}</td></tr>`;
   } else {
-    const active = s.settings && s.settings.activeProfile;
-    const invalid = new Set(Array.isArray(s.invalidProfiles) ? s.invalidProfiles : []);
-    body.innerHTML = profiles.map(p => {
+    body.innerHTML = visible.map(p => {
       const mark = p.name === active ? ' ★' : '';
       const bad = invalid.has(p.name);
       const invalidMark = bad ? ' <span class="matrix-invalid" title="Ошибка запуска: профиль исключён из авто-подбора">⚠ невалиден</span>' : '';
@@ -201,6 +213,7 @@ function renderMatrix(s) {
       return `<tr${bad ? ' class="matrix-row-invalid"' : ''}><td class="matrix-profile">${esc(p.name || '—')}${mark}${invalidMark}</td>${cells}</tr>`;
     }).join('');
   }
+  const shown = $('matrixShown'); if (shown) shown.textContent = visible.length;
   const tested = $('matrixTested'); if (tested) tested.textContent = matrix ? matrix.testedCount : 0;
   const total = $('matrixTotal'); if (total) total.textContent = profiles.length;
 }
@@ -234,7 +247,26 @@ function renderCheck(check) {
     meta.textContent = 'Проверка ещё не выполнялась';
     return;
   }
-  meta.textContent = `${new Date(check.ts).toLocaleString()} · ${check.okCount}/${check.total} OK · ${check.overallOk ? 'стабильно' : 'деградация'} · ${esc(check.reason || '')}`;
+  const view = window.StatusView ? window.StatusView.checkSummary(check) : null;
+  const summary = view ? view.detail : `${check.okCount}/${check.total} OK · ${check.overallOk ? 'стабильно' : 'деградация'}`;
+  meta.textContent = `${new Date(check.ts).toLocaleString()} · ${summary}`;
+}
+
+function renderOverall(s) {
+  const el = $('overallStrip');
+  if (!el || !window.StatusView) return;
+  const view = window.StatusView.overallSummary(s);
+  el.className = `overall-strip ${view.state}`;
+  setDot('dotOverall', view.state === 'ok' ? 'ok' : view.state === 'bad' ? 'bad' : view.state === 'warn' ? 'warn' : '');
+  const title = $('overallTitle'); if (title) title.textContent = view.title;
+  const detail = $('overallDetail'); if (detail) detail.textContent = view.detail;
+}
+
+function renderOnboarding(s) {
+  const card = $('onboardingCard');
+  if (!card) return;
+  const hasProfile = !!(s && s.settings && s.settings.activeProfile);
+  card.classList.toggle('hidden', hasProfile || onboardingDismissed());
 }
 
 function renderStats(stats, profiles) {
@@ -308,6 +340,8 @@ function renderStatus(s) {
   const lockBtn = $('btnManualLock'); if (lockBtn) { lockBtn.textContent = lock ? 'Ручной lock: ВКЛ' : 'Ручной lock: ВЫКЛ'; lockBtn.classList.toggle('warn', lock); }
   const lockInfo = $('manualLockInfo'); if (lockInfo) lockInfo.textContent = lock ? `Зафиксирован: ${s.settings.manualProfile || s.settings.activeProfile || '—'}. Автопереключение по деградации пропускается.` : 'Автопереключение разрешено (если включено в настройках).';
   const lockBanner = $('lockBanner'); if (lockBanner) lockBanner.classList.toggle('hidden', !lock);
+  renderOverall(s);
+  renderOnboarding(s);
   renderDiagnostics(s);
   renderMatrix(s);
 
@@ -413,6 +447,23 @@ window.addEventListener('DOMContentLoaded', () => {
       if (currentStatus) renderDiagnostics(currentStatus);
     });
   });
+  document.querySelectorAll('#matrixFilter [data-mfilter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      matrixFilter = btn.dataset.mfilter;
+      document.querySelectorAll('#matrixFilter [data-mfilter]').forEach(b => b.classList.toggle('active', b === btn));
+      if (currentStatus) renderMatrix(currentStatus);
+    });
+  });
+  const matrixSortEl = $('matrixSort');
+  if (matrixSortEl) matrixSortEl.addEventListener('change', () => {
+    matrixSort = matrixSortEl.value || 'best';
+    if (currentStatus) renderMatrix(currentStatus);
+  });
+  const onboardingDismiss = $('btnOnboardingDismiss');
+  if (onboardingDismiss) onboardingDismiss.onclick = () => {
+    try { localStorage.setItem(ONBOARDING_KEY, '1'); } catch {}
+    const card = $('onboardingCard'); if (card) card.classList.add('hidden');
+  };
   const btnDiagRows = $('btnDiagRefresh');
   if (btnDiagRows) btnDiagRows.onclick = () => withBusy(btnDiagRows, 'Обновление…', async () => {
     const d = await window.api.getDiagnostics(300);

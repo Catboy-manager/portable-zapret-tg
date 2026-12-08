@@ -124,6 +124,45 @@ test('invalid profiles are surfaced in status and matrix', () => {
   assert.match(js, /исключены из авто-подбора/);
 });
 
+test('overall status strip summarises critical targets in one place', () => {
+  for (const id of ['overallStrip', 'dotOverall', 'overallTitle', 'overallDetail']) {
+    assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  }
+  assert.match(js, /function renderOverall/);
+  assert.match(js, /StatusView\.overallSummary/);
+  assert.match(css, /\.overall-strip/);
+  assert.match(css, /\.overall-strip\.ok/);
+});
+
+test('matrix filters and sort are wired to the view helpers', () => {
+  for (const id of ['matrixFilter', 'matrixSort', 'matrixShown']) {
+    assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  }
+  for (const mode of ['working', 'problems', 'invalid']) {
+    assert.match(html, new RegExp(`data-mfilter="${mode}"`));
+  }
+  assert.match(js, /MatrixView\.filterAndSort/);
+  assert.match(js, /matrixFilter/);
+  assert.match(js, /matrixSort/);
+  assert.match(css, /\.matrix-tools/);
+});
+
+test('first-run onboarding card is dismissible and hidden once a profile is active', () => {
+  for (const id of ['onboardingCard', 'btnOnboardingDismiss']) {
+    assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  }
+  assert.match(js, /function renderOnboarding/);
+  assert.match(js, /ONBOARDING_KEY/);
+  assert.match(js, /localStorage\.setItem/);
+  assert.ok(html.indexOf('id="onboardingCard"') < html.indexOf('id="matrixCard"'));
+});
+
+test('view helpers are loaded before the renderer', () => {
+  assert.ok(html.indexOf('src="status-view.js"') < html.indexOf('src="renderer.js"'));
+  assert.ok(html.indexOf('src="matrix-view.js"') < html.indexOf('src="renderer.js"'));
+});
+
+
 test('hover help explains the critical-block warning and retry', () => {
   assert.ok(html.includes('провайдер заблокировал все методы обхода'), 'missing block warning text');
   assert.ok(html.includes('Повторяю полный подбор'), 'missing retry text');

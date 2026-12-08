@@ -81,11 +81,22 @@
                 <dt>Проверить обновления / Скачать / Установить</dt><dd>Сверка с GitHub Releases, загрузка ZIP с обязательной проверкой SHA-256 и установка отдельным помощником. Приложение перезапустится, а config/, history/ и logs/ останутся на месте.</dd>
                 <dt>Обновить матрицу / ленту / логи</dt><dd>Перечитать таблицу результатов, ленту событий и лог приложения.</dd>
                 <dt>Фильтры «Все / Цели / Профили / События»</dt><dd>Сузить ленту диагностики до нужного типа записей.</dd>
+                <dt>Сводка состояния</dt><dd>Одна строка сверху отвечает, всё ли в порядке. Критичные цели показываются отдельно от информационных: например, DiscordMedia может отвечать 401, но это не считается деградацией, пока критичные цели доступны.</dd>
+                <dt>Фильтры матрицы и сортировка</dt><dd>«С успехами», «С проблемами» и «Исключённые» сужают таблицу профилей; сортировка выбирает лучшие, имя, скорость успешных ответов или свежесть проверки.</dd>
+                <dt>Чеклист первого запуска</dt><dd>Карточка «С чего начать» подсказывает порядок действий и скрывается после выбора профиля или кнопкой «Скрыть».</dd>
               </dl>
             </div>
           </div>
         </div>
       </header>
+
+      <div class="overall-strip info" id="overallStrip" role="status" aria-live="polite">
+        <span class="dot" id="dotOverall"></span>
+        <div class="overall-copy">
+          <strong id="overallTitle">Проверка ещё не выполнялась</strong>
+          <div id="overallDetail" class="muted small">Нажмите «Проверить сейчас», чтобы увидеть доступность целей.</div>
+        </div>
+      </div>
 
       <div id="adminBanner" class="banner warn hidden">
         <div>
@@ -115,6 +126,22 @@
       </div>
 
       <section class="cards">
+        <article class="card wide onboarding hidden" id="onboardingCard">
+          <div class="card-head">
+            <div>
+              <h2>С чего начать</h2>
+              <div class="muted">Короткий чеклист для первого запуска. Карточка скроется, когда вы выберете профиль.</div>
+            </div>
+            <button type="button" id="btnOnboardingDismiss" class="btn ghost">Скрыть</button>
+          </div>
+          <ol class="onboarding-steps">
+            <li><strong>Запустите от администратора.</strong> Приложению нужны права для winws2/WinDivert и службы Windows.</li>
+            <li><strong>Выберите профиль</strong> в карточке «Профиль и режим» и нажмите «Применить профиль».</li>
+            <li><strong>Проверьте цели</strong> кнопкой «Проверить сейчас»: важны в первую очередь критичные цели.</li>
+            <li><strong>Включите мониторинг</strong> в настройках — он будет тихо проверять доступность и не станет перезапускать winws без причины.</li>
+          </ol>
+        </article>
+
         <article class="card card-main">
           <div class="card-head">
             <div>
@@ -214,6 +241,22 @@
               <button type="button" class="btn ghost" id="btnMatrixRefresh">Обновить</button>
             </div>
           </div>
+          <div class="matrix-tools">
+            <div class="diag-toolbar" id="matrixFilter">
+              <button type="button" class="btn ghost active" data-mfilter="all">Все</button>
+              <button type="button" class="btn ghost" data-mfilter="working">С успехами</button>
+              <button type="button" class="btn ghost" data-mfilter="problems">С проблемами</button>
+              <button type="button" class="btn ghost" data-mfilter="invalid">Исключённые</button>
+            </div>
+            <label class="matrix-sort"><span>Сортировка</span>
+              <select id="matrixSort">
+                <option value="best">Лучшие</option>
+                <option value="name">По имени</option>
+                <option value="fastest">По скорости</option>
+                <option value="recent">По свежести</option>
+              </select>
+            </label>
+          </div>
           <div class="run-progress hidden" id="runProgress"></div>
           <div class="diag-table-wrap">
             <table class="matrix-table">
@@ -221,7 +264,7 @@
               <tbody id="matrixBody"><tr><td class="diag-empty">Нет данных</td></tr></tbody>
             </table>
           </div>
-          <div class="muted small" id="matrixSummary">Профилей проверено: <span id="matrixTested">0</span> из <span id="matrixTotal">0</span>. Ячейка показывает последний результат 2xx; зелёный — успех, красный — ошибка, серый — нет данных.</div>
+          <div class="muted small" id="matrixSummary">Показано <span id="matrixShown">0</span> из <span id="matrixTotal">0</span> профилей; проверено <span id="matrixTested">0</span>. Ячейка показывает последний результат 2xx; зелёный — успех, красный — ошибка, серый — нет данных. «⚠ невалиден» — ошибка запуска: профиль исключён из авто-подбора, но доступен для ручного выбора.</div>
         </article>
 
         <details class="card wide" id="eventCard">
@@ -252,6 +295,8 @@
       </section>
 </main>
   </div>
+  <script src="status-view.js"></script>
+  <script src="matrix-view.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

@@ -275,9 +275,11 @@ class Monitor {
     const criticalOk = criticalResults.filter(r => r.ok).length;
     const criticalTotal = criticalResults.length;
     const criticalMissing = CRITICAL_TARGETS.filter(name => !criticalResults.some(r => r.name === name));
+    const failedCriticalTargets = criticalResults.filter(r => !r.ok).map(r => r.name);
     const nonCritical = results.filter(r => !r.critical);
     const nonCriticalOk = nonCritical.filter(r => r.ok).length;
     const nonCriticalTotal = nonCritical.length;
+    const failedInformationalTargets = nonCritical.filter(r => !r.ok).map(r => r.name);
     // A single dead edge (DNS rotation sometimes hands out a blackholed
     // Google/Cloudflare IP) must not look like a blocked provider and restart
     // winws. Require every critical target to be probed and all but one to
@@ -294,6 +296,8 @@ class Monitor {
       criticalOk, criticalTotal, criticalMissing,
       nonCriticalOk, nonCriticalTotal,
       failedTargets,
+      failedCriticalTargets,
+      failedInformationalTargets,
       results,
       telegram: { running: tgStatus.running, reachable: tgStatus.reachable },
     };
@@ -310,11 +314,24 @@ class Monitor {
       nonCriticalOk,
       nonCriticalTotal,
       failedTargets,
+      failedCriticalTargets,
+      failedInformationalTargets,
       telegramRunning: !!tgStatus.running,
       telegramReachable: !!tgStatus.reachable,
     }, profileName);
-    if (failedTargets.length) {
-      this.storage.log('warn', 'Quick check failed targets', { reason, ...runMeta, ok: `${okCount}/${total}`, failedTargets });
+    if (!overallOk) {
+      this.storage.log('warn', 'Quick check failed targets', {
+        reason, ...runMeta, ok: `${okCount}/${total}`,
+        criticalOk, criticalTotal, failedCriticalTargets, failedInformationalTargets,
+      });
+    } else if (failedTargets.length) {
+      // Informational targets (DiscordMedia 401 and friends) and the one
+      // tolerated flaky critical edge fail regularly without saying anything
+      // about the active profile. Keep them visible in the event feed but out
+      // of warning logs and auto-switch decisions.
+      this.storage.log('info', 'Quick check tolerated target failures', {
+        reason, ...runMeta, failedTargets, failedInformationalTargets,
+      });
     }
     // update stats
     const stats = this.storage.loadStats();

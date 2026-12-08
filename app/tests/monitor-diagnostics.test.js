@@ -86,10 +86,13 @@ test('critical target failure keeps health false even with 5 of 8 targets passin
     assert.equal(check.criticalOk, 1);
     assert.equal(check.criticalTotal, 4);
     assert.deepEqual(check.failedTargets, ['YouTubeWeb', 'YouTubeVideoRedirect', 'RuTrackerMain']);
+    assert.deepEqual(check.failedCriticalTargets, ['YouTubeWeb', 'YouTubeVideoRedirect', 'RuTrackerMain']);
+    assert.deepEqual(check.failedInformationalTargets, []);
     const summary = rows.find(x => x.kind === 'check_summary');
     assert.equal(summary.overallOk, false);
     assert.equal(summary.criticalOk, 1);
     assert.deepEqual(summary.failedTargets, ['YouTubeWeb', 'YouTubeVideoRedirect', 'RuTrackerMain']);
+    assert.deepEqual(summary.failedCriticalTargets, ['YouTubeWeb', 'YouTubeVideoRedirect', 'RuTrackerMain']);
   } finally {
     okServer.close();
     badServer.close();
@@ -115,6 +118,8 @@ test('a DiscordMedia-only failure does not degrade health or restart profiles', 
     assert.equal(check.total, 9);
     assert.equal(check.overallOk, true);
     assert.deepEqual(check.failedTargets, ['DiscordMedia']);
+    assert.deepEqual(check.failedCriticalTargets, []);
+    assert.deepEqual(check.failedInformationalTargets, ['DiscordMedia']);
   } finally {
     okServer.close();
     badServer.close();
