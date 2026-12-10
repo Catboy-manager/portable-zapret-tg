@@ -109,6 +109,19 @@ test('detectCommand asks for adapters and all processes with session ids in one 
   assert.doesNotMatch(cmd, /rm/);
 });
 
+test('VPN watcher is created inside the branch that owns its async hooks', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const elseAt = main.indexOf('} else {');
+  const stopAt = main.indexOf('async function stopBypass');
+  const assignAt = main.indexOf('vpnWatcher = new VpnWatcher');
+  assert.ok(elseAt >= 0, 'the !elevating branch is missing');
+  assert.ok(stopAt > elseAt, 'stopBypass must live inside the !elevating branch');
+  assert.ok(assignAt > stopAt, 'the watcher must be created after stopBypass is declared');
+  assert.doesNotMatch(main, /const vpnWatcher = new VpnWatcher/);
+});
+
 function makeWatcher(initialSettings, detection) {
   const storage = storageSpy();
   const calls = { stopBypass: 0, resumeBypass: [], monitorPause: 0, monitorResume: 0 };
