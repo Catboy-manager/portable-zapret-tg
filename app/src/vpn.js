@@ -9,6 +9,13 @@
 
 const { spawn } = require('child_process');
 
+// A pause triggered only by a VPN client's process (no TUN adapter) can be
+// released quickly: once the process is gone there is no tunnel left to
+// protect, and waiting the full resume delay looks like a stuck bypass.
+// Adapter pauses keep the configured hysteresis, because a tunnel adapter can
+// flap while the client reconnects.
+const PROCESS_RESUME_GRACE_MS = 15000;
+
 const DEFAULT_ADAPTER_PATTERNS = [
   'wireguard', 'wintun', 'clash', 'mihomo', 'sing-box', 'singbox',
   'tun2socks', 'openvpn', 'tap-windows', 'koala',
@@ -135,6 +142,8 @@ class VpnWatcher {
     this.missStreak = 0;
     this.pausedByUs = false;
     this.prevProfile = null;
+    this.pauseMatches = [];
+    this.adapterPause = false;
     this.last = { active: false, matches: [], checkedAt: null, error: null };
   }
 
@@ -150,12 +159,28 @@ class VpnWatcher {
     };
   }
 
+  resumeWindowMs(cfg) {
+    const configured = Math.max(0, Number(cfg.resumeDelaySec) * 1000);
+    if (this.adapterPause) return configured;
+    return Math.min(configured, PROCESS_RESUME_GRACE_MS);
+  }
+
   snapshot() {
-    const mode = this.settings().mode;
+    const cfg = this.settings();
+    const mode = cfg.mode;
+    const waiting = this.pausedByUs && !this.last.active;
+    let resumeInSec = null;
+    if (waiting) {
+      const windowMs = this.resumeWindowMs(cfg);
+      resumeInSec = Math.max(0, Math.ceil((windowMs - this.missStreak * this.intervalMs) / 1000));
+    }
     return {
       state: this.pausedByUs ? 'paused' : (mode === 'off' ? 'off' : 'watching'),
       active: !!this.last.active,
       matches: this.last.matches,
+      pauseMatches: this.pauseMatches,
+      waiting,
+      resumeInSec,
       checkedAt: this.last.checkedAt,
       error: this.last.error,
       pausedByUs: this.pausedByUs,
@@ -211,14 +236,22 @@ class VpnWatcher {
         this.hitStreak += 1;
       } else {
         this.hitStreak = 0;
-        if (this.pausedByUs) this.missStreak += 1;
+        if (this.pausedByUs) {
+          this.missStreak += 1;
+          if (this.missStreak === 1) {
+            this.storage.log('info', 'VPN client gone — resume scheduled', {
+              pauseMatches: this.pauseMatches,
+              resumeInSec: Math.ceil(this.resumeWindowMs(cfg) / 1000),
+            });
+          }
+        }
       }
       if (this.hooks.isBusy && this.hooks.isBusy()) return { action: 'deferred' };
       if (detection.active) {
         if (!this.pausedByUs && this.hitStreak * this.intervalMs >= cfg.pauseDelaySec * 1000) {
           await this.pause(detection);
         }
-      } else if (this.pausedByUs && this.missStreak * this.intervalMs >= cfg.resumeDelaySec * 1000) {
+      } else if (this.pausedByUs && this.missStreak * this.intervalMs >= this.resumeWindowMs(cfg)) {
         await this.resume('vpn gone');
       }
       return { action: this.pausedByUs ? 'paused' : 'watching' };
@@ -232,6 +265,8 @@ class VpnWatcher {
     this.pausedByUs = true;
     this.missStreak = 0;
     this.prevProfile = settings.activeProfile || settings.lastGoodProfile || null;
+    this.pauseMatches = Array.isArray(detection.matches) ? detection.matches.slice() : [];
+    this.adapterPause = this.pauseMatches.some((m) => String(m).startsWith('adapter:'));
     try { if (this.hooks.monitorPause) this.hooks.monitorPause(); } catch {}
     let stopped = null;
     try { stopped = await this.hooks.stopBypass(); } catch (e) { stopped = { ok: false, error: e.message }; }
@@ -244,11 +279,22 @@ class VpnWatcher {
     this.storage.appendEvent({ type: 'vpn_pause', matches: detection.matches, profile: this.prevProfile });
   }
 
+  /// Release the pause right now, even inside the resume hysteresis. Used by
+  /// the UI after the client has been closed but the configured delay is still
+  /// ticking (or when the detector disagrees with the user).
+  async resumeNow(reason = 'manual') {
+    if (!this.pausedByUs) return { ok: false, reason: 'not-paused' };
+    await this.resume(reason);
+    return { ok: true, reason };
+  }
+
   async resume(reason) {
     const settings = (this.hooks.getSettings ? this.hooks.getSettings() : {}) || {};
     this.pausedByUs = false;
     this.hitStreak = 0;
     this.missStreak = 0;
+    this.pauseMatches = [];
+    this.adapterPause = false;
     try { if (this.hooks.monitorResume) this.hooks.monitorResume(); } catch {}
     const wanted = this.prevProfile;
     this.prevProfile = null;
@@ -276,4 +322,5 @@ module.exports = {
   detectCommand,
   DEFAULT_ADAPTER_PATTERNS,
   DEFAULT_PROCESS_NAMES,
+  PROCESS_RESUME_GRACE_MS,
 };

@@ -334,8 +334,31 @@ function renderStatus(s) {
   setDot('dotMon', mon.running ? 'ok' : 'warn');
     $('sideMon').textContent = (s.monitor && s.monitor.running) ? 'Активен' : 'Остановлен';
   const vpn = s.vpn || {};
+  const vpnMatches = (vpn.pauseMatches && vpn.pauseMatches.length ? vpn.pauseMatches : vpn.matches) || [];
+  const vpnWaiting = vpn.state === 'paused' && (vpn.active === false || vpn.waiting === true);
   setDot('dotVpn', vpn.state === 'paused' ? 'warn' : vpn.active ? 'warn' : (vpn.state === 'off' ? '' : 'ok'));
-  $('sideVpn').textContent = vpn.state === 'paused' ? 'Пауза обхода' : vpn.active ? 'Обнаружен' : (vpn.state === 'off' ? 'Выкл' : 'Нет');
+  $('sideVpn').textContent = vpn.state === 'paused'
+    ? (vpnWaiting ? 'Возобновление' : 'Пауза обхода')
+    : vpn.active ? 'Обнаружен' : (vpn.state === 'off' ? 'Выкл' : 'Нет');
+  $('sideVpn').title = vpnMatches.join('\n');
+  const vpnStateEl = $('vpnState');
+  if (vpnStateEl) {
+    if (vpn.state === 'off') {
+      vpnStateEl.textContent = 'VPN-пауза выключена.';
+    } else if (vpnWaiting) {
+      const inSec = vpn.resumeInSec != null ? ` Возобновление через ~${vpn.resumeInSec} с.` : '';
+      vpnStateEl.textContent = `VPN-клиент не обнаружен.${inSec} Обход можно вернуть сразу.`;
+    } else if (vpn.state === 'paused') {
+      vpnStateEl.textContent = `Обход на паузе: обнаружено ${vpnMatches.join(', ') || 'VPN'}.`;
+    } else if (vpn.active) {
+      vpnStateEl.textContent = `Обнаружено: ${vpnMatches.join(', ')}. Обход будет приостановлен.`;
+    } else {
+      vpnStateEl.textContent = 'VPN не обнаружен.';
+    }
+    vpnStateEl.title = vpnMatches.join('\n');
+  }
+  const btnResumeVpn = $('btnResumeVpn');
+  if (btnResumeVpn) btnResumeVpn.classList.toggle('hidden', !vpnWaiting);
   const lock = !!(s.settings && s.settings.manualProfileLock);
   const lockBtn = $('btnManualLock'); if (lockBtn) { lockBtn.textContent = lock ? 'Ручной lock: ВКЛ' : 'Ручной lock: ВЫКЛ'; lockBtn.classList.toggle('warn', lock); }
   const lockInfo = $('manualLockInfo'); if (lockInfo) lockInfo.textContent = lock ? `Зафиксирован: ${s.settings.manualProfile || s.settings.activeProfile || '—'}. Автопереключение по деградации пропускается.` : 'Автопереключение разрешено (если включено в настройках).';
@@ -554,6 +577,14 @@ window.addEventListener('DOMContentLoaded', () => {
   $('btnStopBypass').onclick = () => withBusy($('btnStopBypass'), 'Останавливаю…', async () => {
     const r = await window.api.stopBypass(); if (r.status) renderStatus(r.status); await refreshLogs();
     setBanner('Bypass остановлен', 'ok');
+  });
+
+  const btnResumeVpn = $('btnResumeVpn');
+  if (btnResumeVpn) btnResumeVpn.onclick = () => withBusy(btnResumeVpn, 'Возобновляю…', async () => {
+    const r = await window.api.resumeVpnBypass();
+    if (r && r.status) renderStatus(r.status);
+    await refreshLogs();
+    setBanner(r && r.ok ? 'Обход возобновлён' : 'Возобновить обход не удалось', r && r.ok ? 'ok' : 'error');
   });
 
   $('btnInstallService').onclick = () => withBusy($('btnInstallService'), 'Служба…', async () => {

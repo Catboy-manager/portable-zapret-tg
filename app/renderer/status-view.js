@@ -76,10 +76,23 @@
       };
     }
     if (status.vpn && status.vpn.state === 'paused') {
+      const vpn = status.vpn;
+      const matches = (vpn.pauseMatches && vpn.pauseMatches.length ? vpn.pauseMatches : vpn.matches) || [];
+      const waiting = vpn.active === false || vpn.waiting === true;
+      if (waiting) {
+        const inSec = vpn.resumeInSec != null ? ` через ~${vpn.resumeInSec} с` : '';
+        return {
+          state: 'warn',
+          title: 'VPN отключён — возобновляем обход',
+          detail: `VPN-клиент больше не обнаружен. winws вернётся автоматически${inSec}; можно возобновить сразу кнопкой «Возобновить обход сейчас».`,
+        };
+      }
       return {
         state: 'warn',
         title: 'Обход на паузе (VPN)',
-        detail: 'VPN активен, winws остановлен. Профиль вернётся автоматически после отключения VPN.',
+        detail: matches.length
+          ? `Обнаружено: ${matches.join(', ')}. winws остановлен; профиль вернётся после отключения VPN.`
+          : 'VPN активен, winws остановлен. Профиль вернётся автоматически после отключения VPN.',
       };
     }
     if (!bypassRunning) {

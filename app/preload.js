@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('api', {
   saveSettings: (patch) => ipcRenderer.invoke('saveSettings', patch),
   applyProfile: (name) => ipcRenderer.invoke('applyProfile', name),
   stopBypass: () => ipcRenderer.invoke('stopBypass'),
+  resumeVpnBypass: () => ipcRenderer.invoke('resumeVpnBypass'),
   startService: (name) => ipcRenderer.invoke('startService', name),
   removeService: () => ipcRenderer.invoke('removeService'),
   startTg: () => ipcRenderer.invoke('startTg'),

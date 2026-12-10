@@ -67,6 +67,23 @@ test('overall summary prioritises admin, VPN pause and bypass state', () => {
   assert.match(StatusView.overallSummary(status()).title, /проверка ещё не выполнялась/);
 });
 
+test('a cleared VPN reports the countdown instead of claiming the VPN is active', () => {
+  const view = StatusView.overallSummary(status({
+    vpn: { state: 'paused', active: false, waiting: true, resumeInSec: 42, pauseMatches: ['process:koala-clash'] },
+  }));
+  assert.equal(view.title, 'VPN отключён — возобновляем обход');
+  assert.match(view.detail, /42/);
+  assert.doesNotMatch(view.detail, /VPN активен/);
+});
+
+test('an active VPN names the process that keeps the bypass paused', () => {
+  const view = StatusView.overallSummary(status({
+    vpn: { state: 'paused', active: true, pauseMatches: ['process:koala-clash'] },
+  }));
+  assert.equal(view.title, 'Обход на паузе (VPN)');
+  assert.match(view.detail, /koala-clash/);
+});
+
 test('overall summary reports healthy critical targets separately from informational noise', () => {
   const view = StatusView.overallSummary(status({
     monitor: {

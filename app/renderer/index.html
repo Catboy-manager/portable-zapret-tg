@@ -226,7 +226,11 @@
             <label class="field"><span>Возврат через, сек</span><input id="vpnResumeDelay" type="number" min="30" step="30"></label>
           </div>
           <div class="hint">Radmin VPN и другие LAN-VPN в список по умолчанию не входят — они не мешают WinDivert.</div>
-          <div class="actions"><button id="btnSaveVpn" class="btn">Сохранить VPN</button></div>
+          <div class="hint" id="vpnState">VPN не обнаружен.</div>
+          <div class="actions">
+            <button id="btnSaveVpn" class="btn">Сохранить VPN</button>
+            <button id="btnResumeVpn" class="btn ghost hidden">Возобновить обход сейчас</button>
+          </div>
         </article>
 
         <article class="card wide" id="matrixCard">

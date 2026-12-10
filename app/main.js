@@ -521,6 +521,13 @@ registerHandler('setManualLock', async (_e, enabled) => {
   return { ok: true, status: await getStatus() };
 });
 registerHandler('stopBypass', async () => await stopBypass());
+registerHandler('resumeVpnBypass', async () => {
+  if (!vpnWatcher) return { ok: false, error: 'VPN watcher not ready' };
+  const r = await vpnWatcher.resumeNow('manual');
+  invalidateStatusCache();
+  storage.log('info', 'VPN pause released manually', { released: !!(r && r.ok) });
+  return { ...r, status: await getStatus() };
+});
 registerHandler('startService', async (_e, profileName) => {
   const settings = storage.loadSettings();
   const p = profileName || settings.activeProfile || settings.lastGoodProfile || 'general (SIMPLE FAKE).bat';

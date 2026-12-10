@@ -122,7 +122,7 @@ test('VPN watcher is created inside the branch that owns its async hooks', () =>
   assert.doesNotMatch(main, /const vpnWatcher = new VpnWatcher/);
 });
 
-function makeWatcher(initialSettings, detection) {
+function makeWatcher(initialSettings, detection, options = {}) {
   const storage = storageSpy();
   const calls = { stopBypass: 0, resumeBypass: [], monitorPause: 0, monitorResume: 0 };
   const settings = { ...initialSettings };
@@ -134,13 +134,18 @@ function makeWatcher(initialSettings, detection) {
     monitorResume: () => { calls.monitorResume += 1; },
     isBusy: () => !!settings.busy,
   }, {
-    intervalMs: 1000,
+    intervalMs: options.intervalMs || 1000,
     run: async () => ({ stdout: detection ? detection() : NO_VPN, stderr: '' }),
   });
   return { watcher, storage, calls, settings };
 }
 
 const AUTO = { activeProfile: 'general (ALT13).bat', lastGoodProfile: 'general (ALT13).bat', manualProfileLock: false, vpnPause: { mode: 'auto', pauseDelaySec: 2, resumeDelaySec: 3 } };
+const LONG_AUTO = { activeProfile: 'general (ALT13).bat', lastGoodProfile: 'general (ALT13).bat', manualProfileLock: false, vpnPause: { mode: 'auto', pauseDelaySec: 10, resumeDelaySec: 120 } };
+const VPN_PROCESS_TICK = JSON.stringify({
+  adapters: [{ name: 'Ethernet', desc: 'Realtek', status: 'Up' }],
+  processes: [{ name: 'koala-clash', session: 1 }, { name: 'explorer', session: 1 }],
+});
 
 test('watcher pauses after the configured delay and restores the profile when the VPN goes away', async () => {
   let up = true;
@@ -215,6 +220,46 @@ test('a full profile run defers pause and resume decisions', async () => {
   settings.busy = false;
   await watcher.tick();
   assert.equal(watcher.pausedByUs, true, 'pause fires right after the run');
+});
+
+test('a process-only pause is released on the first tick after the client exits', async () => {
+  let up = true;
+  const { watcher, calls } = makeWatcher(LONG_AUTO, () => (up ? VPN_PROCESS_TICK : NO_VPN), { intervalMs: 20000 });
+  await watcher.tick();
+  assert.equal(watcher.pausedByUs, true, 'the VPN client process triggers the pause');
+  assert.deepEqual(watcher.pauseMatches, ['process:koala-clash']);
+  assert.equal(watcher.snapshot().waiting, false);
+
+  up = false;
+  await watcher.tick();
+  assert.equal(watcher.pausedByUs, false, 'no 120 s wait once the process is gone');
+  assert.deepEqual(calls.resumeBypass, ['general (ALT13).bat']);
+});
+
+test('an adapter pause keeps the configured resume delay', async () => {
+  let up = true;
+  const { watcher } = makeWatcher(LONG_AUTO, () => (up ? VPN_UP : NO_VPN), { intervalMs: 20000 });
+  await watcher.tick();
+  assert.equal(watcher.pausedByUs, true);
+  up = false;
+  await watcher.tick();
+  assert.equal(watcher.pausedByUs, true, 'tunnel adapters still use the resume hysteresis');
+  assert.equal(watcher.snapshot().waiting, true);
+  assert.ok(watcher.snapshot().resumeInSec >= 90);
+  for (let i = 0; i < 5; i++) await watcher.tick();
+  assert.equal(watcher.pausedByUs, false, 'resume after the configured 120 s');
+});
+
+test('resumeNow releases the pause immediately', async () => {
+  const { watcher, storage } = makeWatcher(AUTO, () => VPN_UP);
+  await watcher.tick();
+  await watcher.tick();
+  assert.equal(watcher.pausedByUs, true);
+  const r = await watcher.resumeNow('manual');
+  assert.deepEqual(r, { ok: true, reason: 'manual' });
+  assert.equal(watcher.pausedByUs, false);
+  assert.equal(watcher.snapshot().waiting, false);
+  assert.ok(storage.events.some((e) => e.type === 'vpn_resume' && e.reason === 'manual'));
 });
 
 test('snapshot reports state for the UI pill', async () => {
