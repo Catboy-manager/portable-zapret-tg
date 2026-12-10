@@ -239,6 +239,7 @@ class VpnWatcher {
       matches: detection.matches,
       profile: this.prevProfile,
       stopOk: !stopped || stopped.ok !== false,
+      stopError: stopped && stopped.error ? stopped.error : undefined,
     });
     this.storage.appendEvent({ type: 'vpn_pause', matches: detection.matches, profile: this.prevProfile });
   }

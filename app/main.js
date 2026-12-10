@@ -222,15 +222,22 @@ async function applyProfileTransient(profileName, settingsOverride = null) {
 }
 
 async function stopBypass() {
-  const settings = storage.loadSettings();
-  let res1 = { ok: true }, res2 = { ok: true };
-  try { res1 = await winws.stopUser(); } catch (e) { res1 = { ok:false, error:e.message }; }
-  if (settings.winwsMode === 'service') {
-    try { res2 = await service.stopService(); } catch (e) { res2 = { ok:false, error:e.message }; }
+  try {
+    const settings = storage.loadSettings();
+    let res1 = { ok: true }, res2 = { ok: true };
+    try { res1 = await winws.stopUser(); } catch (e) { res1 = { ok:false, error:e.message }; }
+    if (settings.winwsMode === 'service') {
+      try { res2 = await service.stopService(); } catch (e) { res2 = { ok:false, error:e.message }; }
+    }
+    try { storage.log('info', 'Bypass stopped', { mode: settings.winwsMode, userOk: res1 && res1.ok, userError: res1 && res1.error, serviceOk: res2 && res2.ok }); } catch {}
+    invalidateStatusCache();
+    let status = null;
+    try { status = await getStatus(); } catch (e) { try { storage.log('warn', 'Status after bypass stop failed', { error: e.message }); } catch {} }
+    return { ok: !!(res1 && res1.ok !== false && res2 && res2.ok !== false), user: res1, service: res2, status };
+  } catch (e) {
+    try { storage.log('warn', 'Bypass stop failed', { error: e.message }); } catch {}
+    return { ok: false, error: e.message };
   }
-  storage.log('info', 'Bypass stopped', { mode: settings.winwsMode });
-  invalidateStatusCache();
-  return { ok: true, user: res1, service: res2, status: await getStatus() };
 }
 
 let boundsTimer = null;
