@@ -56,6 +56,32 @@ test('detectVpn matches process names by substring (Koala Clash)', async () => {
   assert.deepEqual(res.matches, ['process:koala-clash', 'process:koala-mihomo']);
 });
 
+test('detectVpn ignores session-0 services (auto-start VPN cores)', async () => {
+  const json = JSON.stringify({
+    adapters: [{ name: 'Ethernet', desc: 'Realtek', status: 'Up' }],
+    processes: [
+      { name: 'koala-clash', session: 1 },
+      { name: 'koala-clash-service', session: 0 },
+      { name: 'koala-mihomo', session: 0 },
+      { name: 'explorer', session: 1 },
+    ],
+  });
+  const res = await detectVpn({ run: async () => ({ stdout: json, stderr: '' }) });
+  assert.equal(res.active, true);
+  assert.deepEqual(res.matches, ['process:koala-clash']);
+
+  const onlyService = JSON.stringify({
+    adapters: [{ name: 'Ethernet', desc: 'Realtek', status: 'Up' }],
+    processes: [
+      { name: 'koala-clash-service', session: 0 },
+      { name: 'koala-mihomo', session: 0 },
+    ],
+  });
+  const off = await detectVpn({ run: async () => ({ stdout: onlyService, stderr: '' }) });
+  assert.equal(off.active, false);
+  assert.deepEqual(off.matches, []);
+});
+
 test('detectVpn ignores unrelated processes and accepts .exe suffixes', async () => {
   const base = {
     adapters: [{ name: 'Ethernet', desc: 'Realtek', status: 'Up' }],
@@ -73,10 +99,11 @@ test('detectVpn ignores unrelated processes and accepts .exe suffixes', async ()
   assert.deepEqual(custom.matches, ['process:koala-clash']);
 });
 
-test('detectCommand asks for adapters and all process names in one call', () => {
+test('detectCommand asks for adapters and all processes with session ids in one call', () => {
   const cmd = detectCommand();
   assert.match(cmd, /Get-NetAdapter/);
   assert.match(cmd, /Get-Process/);
+  assert.match(cmd, /SessionId/);
   assert.match(cmd, /ConvertTo-Json/);
   // The configured names are matched in JS, so nothing user-supplied reaches PowerShell.
   assert.doesNotMatch(cmd, /rm/);

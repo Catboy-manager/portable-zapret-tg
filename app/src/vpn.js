@@ -18,14 +18,16 @@ const DEFAULT_PROCESS_NAMES = [
 ];
 
 /// One PowerShell round-trip that returns every adapter and the full list of
-/// running process names. Matching happens in JS, so configured names are
-/// substrings: «koala» finds `koala-clash` / `koala-mihomo`, which exact
-/// `Get-Process -Name koala` would never match.
+/// running processes with their session id. Matching happens in JS, so
+/// configured names are substrings: «koala» finds `koala-clash` /
+/// `koala-mihomo`, which exact `Get-Process -Name koala` would never match.
+/// Session 0 means a Windows service: Koala's auto-start service and the core
+/// it spawns live there, so they must not keep the bypass paused forever.
 function detectCommand() {
   return [
     '$ErrorActionPreference="SilentlyContinue"',
     '$a=Get-NetAdapter|ForEach-Object{@{name=[string]$_.Name;desc=[string]$_.InterfaceDescription;status=[string]$_.Status}}',
-    '$p=Get-Process|ForEach-Object{[string]$_.Name}',
+    '$p=Get-Process|ForEach-Object{@{name=[string]$_.Name;session=[int]$_.SessionId}}',
     '@{adapters=$a;processes=$p}|ConvertTo-Json -Depth 3 -Compress',
   ].join(';');
 }
@@ -91,11 +93,20 @@ async function detectVpn(options = {}) {
   }
   const adapters = asArray(raw.adapters).filter((a) => a && typeof a === 'object');
   const patternsByName = processNames.map(processPattern).filter(Boolean);
-  const running = asArray(raw.processes).map(String);
-  const processes = [...new Set(running.filter((name) => {
-    const hay = name.toLowerCase();
-    return patternsByName.some((p) => hay.includes(p));
-  }))];
+  const running = asArray(raw.processes).map((p) => {
+    if (p && typeof p === 'object') return { name: String(p.name || ''), session: Number(p.session) };
+    return { name: String(p), session: null };
+  });
+  const processes = [...new Set(running
+    .filter((p) => p.name)
+    // Session 0 is a service, not a user-facing VPN client. Its TUN adapter
+    // (if any) still matches below, so real tunnels are not lost.
+    .filter((p) => p.session === null || p.session !== 0)
+    .filter((p) => {
+      const hay = p.name.toLowerCase();
+      return patternsByName.some((q) => hay.includes(q));
+    })
+    .map((p) => p.name))];
   const hits = [];
   for (const a of adapters) {
     if (adapterMatches(a, patterns)) hits.push(`adapter:${a.name || a.desc || '?'}`);
