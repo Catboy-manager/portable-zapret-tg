@@ -17,18 +17,22 @@ const DEFAULT_PROCESS_NAMES = [
   'wireguard', 'openvpn', 'sing-box', 'clash', 'clash-meta', 'mihomo', 'wiresock', 'koala',
 ];
 
-function detectCommand(processNames) {
-  const names = (processNames || [])
-    .map((n) => String(n).replace(/\.exe$/i, '').replace(/[^A-Za-z0-9_.-]/g, ''))
-    .filter(Boolean);
-  const list = names.map((n) => `'${n}'`).join(',');
+/// One PowerShell round-trip that returns every adapter and the full list of
+/// running process names. Matching happens in JS, so configured names are
+/// substrings: «koala» finds `koala-clash` / `koala-mihomo`, which exact
+/// `Get-Process -Name koala` would never match.
+function detectCommand() {
   return [
     '$ErrorActionPreference="SilentlyContinue"',
     '$a=Get-NetAdapter|ForEach-Object{@{name=[string]$_.Name;desc=[string]$_.InterfaceDescription;status=[string]$_.Status}}',
-    `$hits=@()`,
-    `foreach($n in @(${list})){if(Get-Process -Name $n -ErrorAction SilentlyContinue){$hits+=$n}}`,
-    '@{adapters=$a;processes=$hits}|ConvertTo-Json -Depth 3 -Compress',
+    '$p=Get-Process|ForEach-Object{[string]$_.Name}',
+    '@{adapters=$a;processes=$p}|ConvertTo-Json -Depth 3 -Compress',
   ].join(';');
+}
+
+/// Normalise one configured process name to a lowercase substring.
+function processPattern(name) {
+  return String(name).replace(/\.exe$/i, '').trim().toLowerCase();
 }
 
 function asArray(v) {
@@ -56,7 +60,7 @@ async function defaultRun(command) {
     const timer = setTimeout(() => {
       try { child.kill(); } catch {}
       reject(new Error('VPN detection timed out'));
-    }, 15000);
+    }, 20000);
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
@@ -80,13 +84,18 @@ async function detectVpn(options = {}) {
   const processNames = (options.processNames && options.processNames.length)
     ? options.processNames
     : DEFAULT_PROCESS_NAMES;
-  const { stdout } = await run(detectCommand(processNames));
+  const { stdout } = await run(detectCommand());
   let raw;
   try { raw = JSON.parse(stdout); } catch {
     throw new Error('VPN detection returned no JSON');
   }
   const adapters = asArray(raw.adapters).filter((a) => a && typeof a === 'object');
-  const processes = asArray(raw.processes).map(String);
+  const patternsByName = processNames.map(processPattern).filter(Boolean);
+  const running = asArray(raw.processes).map(String);
+  const processes = [...new Set(running.filter((name) => {
+    const hay = name.toLowerCase();
+    return patternsByName.some((p) => hay.includes(p));
+  }))];
   const hits = [];
   for (const a of adapters) {
     if (adapterMatches(a, patterns)) hits.push(`adapter:${a.name || a.desc || '?'}`);

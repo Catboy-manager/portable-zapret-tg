@@ -46,12 +46,40 @@ test('detectVpn matches a VPN adapter and a VPN process, not a LAN adapter', asy
   assert.equal(adapterMatches({ name: 'Radmin VPN', desc: 'Famatech Radmin VPN Ethernet Adapter', status: 'Up' }, DEFAULT_ADAPTER_PATTERNS), false);
 });
 
-test('detectCommand sanitizes configured process names', () => {
-  const cmd = detectCommand(['WireGuard.exe', 'bad name;rm', 'sing-box']);
-  assert.match(cmd, /'WireGuard'/);
-  assert.match(cmd, /'sing-box'/);
-  assert.doesNotMatch(cmd, /bad name/);
-  assert.match(cmd, /'badnamerm'/, 'unsafe characters are stripped, the rest stays inert');
+test('detectVpn matches process names by substring (Koala Clash)', async () => {
+  const json = JSON.stringify({
+    adapters: [{ name: 'Ethernet', desc: 'Realtek', status: 'Up' }],
+    processes: ['koala-clash', 'koala-mihomo', 'explorer', 'chrome'],
+  });
+  const res = await detectVpn({ run: async () => ({ stdout: json, stderr: '' }) });
+  assert.equal(res.active, true);
+  assert.deepEqual(res.matches, ['process:koala-clash', 'process:koala-mihomo']);
+});
+
+test('detectVpn ignores unrelated processes and accepts .exe suffixes', async () => {
+  const base = {
+    adapters: [{ name: 'Ethernet', desc: 'Realtek', status: 'Up' }],
+    processes: ['explorer', 'chrome', 'koala-clash'],
+  };
+  const noVpn = JSON.stringify({ ...base, processes: ['explorer', 'chrome'] });
+  const off = await detectVpn({ run: async () => ({ stdout: noVpn, stderr: '' }) });
+  assert.equal(off.active, false);
+  assert.deepEqual(off.matches, []);
+
+  const custom = await detectVpn({
+    processNames: ['Koala-Clash.exe'],
+    run: async () => ({ stdout: JSON.stringify(base), stderr: '' }),
+  });
+  assert.deepEqual(custom.matches, ['process:koala-clash']);
+});
+
+test('detectCommand asks for adapters and all process names in one call', () => {
+  const cmd = detectCommand();
+  assert.match(cmd, /Get-NetAdapter/);
+  assert.match(cmd, /Get-Process/);
+  assert.match(cmd, /ConvertTo-Json/);
+  // The configured names are matched in JS, so nothing user-supplied reaches PowerShell.
+  assert.doesNotMatch(cmd, /rm/);
 });
 
 function makeWatcher(initialSettings, detection) {
