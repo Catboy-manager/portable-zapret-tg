@@ -38,17 +38,10 @@ const storage = new Storage(BASE_DIR);
 const winws = new WinwsManager(RUNTIME_DIR, storage);
 const tg = new TgProxyManager(RUNTIME_DIR, storage);
 const voice = new VoiceDetector({});
-// While a VPN tunnel is up, WinDivert breaks it: stop the bypass, pause the
-// monitor, and put the previous profile back once the VPN has been gone for a
-// while. A profile chosen by the user during the pause is kept.
-const vpnWatcher = new VpnWatcher(storage, {
-  getSettings: () => storage.loadSettings(),
-  stopBypass: () => stopBypass(),
-  resumeBypass: (profile) => applyProfile(profile, { manual: false }),
-  monitorPause: () => { if (monitor) monitor.pause('VPN'); },
-  monitorResume: () => { if (monitor) monitor.resume('VPN gone'); },
-  isBusy: () => !!runToken,
-});
+// Created inside the !elevating branch below: its hooks reference async
+// functions declared there, and block-level async declarations are not visible
+// from the outer scope.
+let vpnWatcher = null;
 let monitor = null;
 let runToken = null;
 let settingsRestartPending = false;
@@ -239,6 +232,18 @@ async function stopBypass() {
     return { ok: false, error: e.message };
   }
 }
+
+// While a VPN tunnel is up, WinDivert breaks it: stop the bypass, pause the
+// monitor, and put the previous profile back once the VPN has been gone for a
+// while. A profile chosen by the user during the pause is kept.
+vpnWatcher = new VpnWatcher(storage, {
+  getSettings: () => storage.loadSettings(),
+  stopBypass: () => stopBypass(),
+  resumeBypass: (profile) => applyProfile(profile, { manual: false }),
+  monitorPause: () => { if (monitor) monitor.pause('VPN'); },
+  monitorResume: () => { if (monitor) monitor.resume('VPN gone'); },
+  isBusy: () => !!runToken,
+});
 
 let boundsTimer = null;
 
