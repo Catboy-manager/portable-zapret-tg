@@ -181,7 +181,7 @@ function pickMonitorTargets(runtimeDir, settings) {
 }
 
 class Monitor {
-  constructor({ runtimeDir, storage, winws, service, tg, emit, voice, admin }) {
+  constructor({ runtimeDir, storage, winws, service, tg, emit, voice, admin, onDegraded = null, onVoiceChecked = null }) {
     this.runtimeDir = runtimeDir;
     this.storage = storage;
     this.admin = admin || null;
@@ -190,6 +190,8 @@ class Monitor {
     this.tg = tg;
     this.emit = emit || (()=>{});
     this.voice = voice;
+    this.onDegraded = onDegraded;
+    this.onVoiceChecked = onVoiceChecked;
     this.timer = null;
     this.running = false;
     this.busy = false;
@@ -584,6 +586,13 @@ class Monitor {
       if (this.voice) {
         try { await this.voice.check(); } catch (e) { this.storage.log('warn', 'Voice detection failed', { error: e.message }); }
       }
+      if (typeof this.onVoiceChecked === 'function') {
+        // A recovery run may have been deferred while voice was active. Give it
+        // the first chance to run now that voice state is known; its own probe
+        // makes this regular check redundant.
+        const flushed = await this.onVoiceChecked();
+        if (flushed && flushed.ran === true) return;
+      }
       const settings = this.storage.loadSettings();
       const check = await this.probeOnce(reason);
       // Proxy can stay listening while its upstream is stuck in SYN_SENT.
@@ -608,7 +617,8 @@ class Monitor {
         this.storage.log('warn', 'Targets degraded', { consecutiveFails: this.consecutiveFails, ok: `${check.okCount}/${check.total}` });
       }
       if (this.consecutiveFails >= threshold) {
-        await this.autoSwitch('degradation');
+        if (typeof this.onDegraded === 'function') await this.onDegraded('degradation');
+        else await this.autoSwitch('degradation');
         this.consecutiveFails = 0; // reset after attempt cycle
       }
     } catch (e) {
