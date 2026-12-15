@@ -1,7 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFileSync } = require('child_process');
-const { app, BrowserWindow, ipcMain, Menu, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, screen, powerMonitor } = require('electron');
 const { shouldElevate, buildElevateCommand } = require('./main-helpers');
 const { Storage } = require('./src/storage');
 const { listProfiles, parseProfile, ensureUserLists, readGameFilter } = require('./src/profiles');
@@ -11,6 +11,7 @@ const { TgProxyManager } = require('./src/tgproxy');
 const { Monitor } = require('./src/monitor');
 const { VoiceDetector } = require('./src/voice');
 const { VpnWatcher } = require('./src/vpn');
+const { RecoveryTrigger } = require('./src/recovery');
 const { redact, systemInfo } = require('./src/telemetry');
 const { buildProfileMatrix, runFullSelection, createRunToken, MATRIX_ROWS } = require('./src/profile-matrix');
 const { normalizeHealthTargets } = require('./src/targets');
@@ -43,6 +44,7 @@ const voice = new VoiceDetector({});
 // from the outer scope.
 let vpnWatcher = null;
 let monitor = null;
+let recovery = null;
 let runToken = null;
 let settingsRestartPending = false;
 let updateState = {
@@ -245,6 +247,17 @@ vpnWatcher = new VpnWatcher(storage, {
   isBusy: () => !!runToken,
 });
 
+// One guarded entry point for automatic recovery after sleep/resume and after
+// repeated degraded checks. The manual button calls the same runFullRun below.
+recovery = new RecoveryTrigger({
+  storage,
+  voice,
+  isBusy: () => !!runToken,
+  isVpnPaused: () => !!vpnWatcher.pausedByUs,
+  isManualLocked: () => !!storage.loadSettings().manualProfileLock,
+  runFullRun: (reason) => runFullRun(reason),
+});
+
 let boundsTimer = null;
 
 function recordWindow(event) {
@@ -423,7 +436,11 @@ app.whenReady().then(async () => {
       elevated: isAdminSync(),
       screen: screen.getPrimaryDisplay().workAreaSize,
     }));
-    monitor = new Monitor({ runtimeDir: RUNTIME_DIR, storage, winws, service, tg, voice, emit, admin: isAdminSync });
+    monitor = new Monitor({
+      runtimeDir: RUNTIME_DIR, storage, winws, service, tg, voice, emit, admin: isAdminSync,
+      onDegraded: (reason) => recovery.request(reason),
+      onVoiceChecked: () => recovery.flushPending(),
+    });
     createWindow();
 
     app.on('activate', () => {
@@ -443,6 +460,14 @@ app.whenReady().then(async () => {
       }
       if (monitor) monitor.start();
       vpnWatcher.start();
+      // Resume/unlock must not leave the bypass stale after sleep. Debounce and
+      // guards live in RecoveryTrigger so rapid events cause only one run.
+      powerMonitor.on('resume', () => {
+        recovery.request('resume');
+      });
+      powerMonitor.on('unlock-screen', () => {
+        recovery.request('resume');
+      });
     } catch (e) {
       storage.log('error', 'Startup behaviors error', { error: e && e.message ? e.message : String(e) });
     }
@@ -574,12 +599,17 @@ registerHandler('autoSwitchNow', async () => {
   return { ...r, status: await getStatus() };
 });
 registerHandler('refreshStatus', async () => await getStatus());
-registerHandler('runAllProfiles', async () => {
+// Shared by the manual button, sleep/resume recovery and repeated degradation.
+// The body is the original full-run handler; only the reason-specific log and
+// cooldown anchor were added.
+async function runFullRun(reason = 'manual') {
   if (runToken) return { ok: false, reason: 'already-running' };
   if (!monitor) return { ok: false, reason: 'monitor-not-ready' };
   if (voice.isActive()) return { ok: false, reason: 'voice-active' };
   runToken = createRunToken();
   monitor.pause();
+  storage.log('info', `Full run requested (${reason})`, { reason });
+  if (recovery) recovery.noteRun();
   const emitRunProgress = (channel, payload) => {
     if (channel === 'run-progress') emit('run-progress', redact(payload));
     else emit(channel, redact(payload));
@@ -621,6 +651,11 @@ registerHandler('runAllProfiles', async () => {
       monitor.start();
     }
   }
+}
+
+registerHandler('runAllProfiles', async () => {
+  if (runToken) return { ok: false, reason: 'already-running' };
+  return redact(await runFullRun('manual'));
 });
 registerHandler('cancelRunAllProfiles', async () => {
   if (!runToken) return { ok: false, reason: 'no-active-run' };

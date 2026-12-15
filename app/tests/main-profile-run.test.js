@@ -115,8 +115,8 @@ test('full run reports a locked winner without calling finish', async () => {
 });
 
 test('full run passes the live manual lock guard', () => {
-  const handler = main.slice(main.indexOf("registerHandler('runAllProfiles'"));
-  const section = handler.slice(0, handler.indexOf("registerHandler('", 1));
+  const fn = main.slice(main.indexOf('function runFullRun('));
+  const section = fn.slice(0, fn.indexOf("registerHandler('", 1));
   assert.match(section, /isManualLocked:\s*\(\)\s*=>\s*!!storage\.loadSettings\(\)\.manualProfileLock/);
 });
 
@@ -137,9 +137,9 @@ test('probeOnce accepts a settings override', () => {
 });
 
 test('full run uses a dedicated probe timeout', () => {
-  const start = main.indexOf("registerHandler('runAllProfiles'");
-  const end = main.indexOf("registerHandler('cancelRunAllProfiles'");
-  assert.ok(start >= 0 && end > start, 'full-run handler is missing');
+  const start = main.indexOf('function runFullRun(');
+  const end = main.indexOf("registerHandler('", start);
+  assert.ok(start >= 0 && end > start, 'full-run function is missing');
   const section = main.slice(start, end);
   assert.match(section, /const fullRunProbeTimeoutMs = Number\(frozenSettings\.fullRunProbeTimeoutMs\) \|\| 3000/);
   assert.match(section, /probeTimeoutMs: fullRunProbeTimeoutMs/);
