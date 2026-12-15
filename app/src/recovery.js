@@ -1,6 +1,10 @@
 const RESUME_DELAY_MS = 20000;
 const DEGRADATION_DELAY_MS = 0;
 const VALID_REASONS = new Set(['resume', 'degradation']);
+// runFullSelection can abort on a voice transition after RecoveryTrigger's own
+// guard has already passed. Both early and mid-run aborts must keep the
+// recovery pending instead of being logged as a completed non-ok run.
+const VOICE_ABORT_REASONS = new Set(['voice-active', 'voice-started']);
 
 class RecoveryTrigger {
   constructor({
@@ -82,6 +86,13 @@ class RecoveryTrigger {
     return { ran: false, reason: cause };
   }
 
+  defer(reason) {
+    this.pendingReason = reason;
+    this.log('info', `Full run deferred (${reason})`, { reason, cause: 'discord-voice-active' });
+    this.event('deferred', reason, { cause: 'discord-voice-active' });
+    return { ran: false, reason: 'discord-voice-active' };
+  }
+
   async _fire() {
     this.timer = null;
     const reason = this.pendingReason;
@@ -94,12 +105,7 @@ class RecoveryTrigger {
     try {
       voiceActive = !!(this.voice && typeof this.voice.isActive === 'function' && this.voice.isActive());
     } catch {}
-    if (voiceActive) {
-      this.pendingReason = reason;
-      this.log('info', `Full run deferred (${reason})`, { reason, cause: 'discord-voice-active' });
-      this.event('deferred', reason, { cause: 'discord-voice-active' });
-      return { ran: false, reason: 'discord-voice-active' };
-    }
+    if (voiceActive) return this.defer(reason);
 
     if (this.isVpnPaused()) return this.skip(reason, 'vpn-paused');
     if (this.isManualLocked()) return this.skip(reason, 'manual-lock');
@@ -110,9 +116,17 @@ class RecoveryTrigger {
     const cooldownMs = Math.max(60, Number(settings.cooldownSec) || 600) * 1000;
     if (this.now() - this.lastRunAt < cooldownMs) return this.skip(reason, 'cooldown');
 
+    const previousLastRunAt = this.lastRunAt;
     this.noteRun();
     try {
       const result = await this.runFullRun(reason);
+      // The run itself can hit a voice transition after our pre-flight guard:
+      // no winner is applied in that case, so keep the request deferred and
+      // undo the cooldown anchor as no full run actually completed.
+      if (result && VOICE_ABORT_REASONS.has(result.reason)) {
+        this.lastRunAt = previousLastRunAt;
+        return this.defer(reason);
+      }
       const ok = !!(result && result.ok);
       this.log('info', `Full run completed (${reason})`, { reason, ok });
       this.event('completed', reason, { ok });

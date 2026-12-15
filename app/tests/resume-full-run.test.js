@@ -66,6 +66,29 @@ test('voice-active resume is deferred until flushPending sees voice idle', async
   assert.deepEqual(h.calls, ['resume']);
 });
 
+test('voice becoming active inside runFullRun keeps the recovery deferred', async () => {
+  const calls = [];
+  let attempts = 0;
+  const h = harness({
+    runFullRun: async (reason) => {
+      calls.push(reason);
+      attempts++;
+      return attempts === 1 ? { ok: false, reason: 'voice-active' } : { ok: true, reason };
+    },
+  });
+  h.recovery.request('resume');
+  await h.fire();
+  assert.deepEqual(calls, ['resume']);
+  assert.equal(h.recovery.pendingReason, 'resume');
+  assert.equal(h.recovery.lastRunAt, -Infinity);
+  assert.ok(h.logs.some(x => x.message === 'Full run deferred (resume)' && x.meta.cause === 'discord-voice-active'));
+  assert.ok(h.events.some(x => x.type === 'full_run_trigger' && x.action === 'deferred'));
+
+  const retried = await h.recovery.flushPending();
+  assert.deepEqual(retried, { ran: true, reason: 'resume' });
+  assert.deepEqual(calls, ['resume', 'resume']);
+});
+
 test('busy, VPN and manual-lock guards each skip the automatic run', async () => {
   for (const key of ['busy', 'vpnPaused', 'manualLocked']) {
     const h = harness();
