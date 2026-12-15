@@ -130,3 +130,21 @@ test('runAllProfiles forwards probeTimeoutMs into the probe settings override', 
   assert.equal(h.probeCalls[0].settings.probeTimeoutMs, 2500);
   assert.equal(h.probeCalls[0].settings.healthTargets[0], 'YouTubeWeb');
 });
+
+test('runAllProfiles aborts when voice starts during the run', async () => {
+  let active = false;
+  const h = harness(p => (p === PROFILES[0] ? check(CRITICAL) : check([])));
+  const result = await runAllProfiles({
+    ...h.ctx,
+    voice: { isActive: () => active },
+    apply: async (p, opts) => {
+      h.applyCalls.push({ p, opts });
+      if (p === PROFILES[0]) active = true;
+      return { ok: true };
+    },
+  });
+  assert.equal(result.aborted, true);
+  assert.equal(result.reason, 'voice-started');
+  assert.equal(result.winner, null);
+  assert.equal(h.finishes.length, 0);
+});
