@@ -125,6 +125,27 @@
         </div>
       </div>
 
+      <div class="update-bar flowseal-bar">
+        <div class="update-copy">
+          <strong id="flowsealState">Flowseal: проверка не выполнялась</strong>
+          <div id="flowsealProgress" class="update-progress muted">Сверяет установленную версию/конфиги Flowseal с последним релизом. Синхронизирует профили (general*.bat), service.bat, bin, lua. Списки (list/ipset) показываются по diff и меняются только по выбору; *-user.txt и локальные настройки не трогаются.</div>
+        </div>
+        <div class="update-actions">
+          <button id="btnCheckFlowseal" class="btn ghost">Проверить Flowseal</button>
+          <button id="btnApplyFlowseal" class="btn primary" disabled>Синхронизировать выбранные</button>
+        </div>
+      </div>
+      <details class="flowseal-details hidden" id="flowsealDetails">
+        <summary id="flowsealSummary">Отличия Flowseal</summary>
+        <div class="flowseal-plan">
+          <div class="flowseal-plan-actions">
+            <label class="check small"><input type="checkbox" id="flowsealSelectAll" checked> Выбрать все изменённые</label>
+            <span class="muted small" id="flowsealPlanMeta"></span>
+          </div>
+          <div id="flowsealPlanList" class="flowseal-plan-list"></div>
+        </div>
+      </details>
+
       <section class="cards">
         <article class="card wide onboarding hidden" id="onboardingCard">
           <div class="card-head">

@@ -27,6 +27,14 @@ contextBridge.exposeInMainWorld('api', {
   checkForUpdates: () => ipcRenderer.invoke('checkForUpdates'),
   downloadUpdate: () => ipcRenderer.invoke('downloadUpdate'),
   applyUpdate: () => ipcRenderer.invoke('applyUpdate'),
+  getFlowsealState: () => ipcRenderer.invoke('getFlowsealState'),
+  checkFlowseal: () => ipcRenderer.invoke('checkFlowseal'),
+  applyFlowsealSync: (payload) => ipcRenderer.invoke('applyFlowsealSync', payload),
+  onFlowsealProgress: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('flowseal-progress', handler);
+    return () => ipcRenderer.removeListener('flowseal-progress', handler);
+  },
   onRunProgress: (cb) => {
     const handler = (_e, data) => cb(data);
     ipcRenderer.on('run-progress', handler);

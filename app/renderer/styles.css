@@ -78,6 +78,24 @@ code { font-family: var(--mono); font-size: .92em; background: rgba(148,163,184,
 .update-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .update-actions .btn:disabled { opacity: .45; cursor: not-allowed; }
 
+.flowseal-plan { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.flowseal-plan-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.flowseal-plan-list { display:flex; flex-direction:column; gap:8px; max-height: 320px; overflow:auto; padding-right:4px; }
+.flowseal-item { border:1px solid var(--line); border-radius:12px; background: rgba(15,23,42,.35); padding:10px 12px; }
+.flowseal-item-head { display:flex; align-items:center; gap:10px; }
+.flowseal-item-head code { font-family: var(--mono); font-size: 12px; color:#dbeafe; }
+.flowseal-kind { font-size:11px; color: var(--muted); margin-left:auto; }
+.flowseal-badge { font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; }
+.flowseal-badge.add { background: rgba(34,197,94,.14); color:#86efac; }
+.flowseal-badge.change { background: rgba(245,158,11,.14); color:#fcd34d; }
+.flowseal-badge.same { background: rgba(148,163,184,.12); color:#94a3b8; }
+.flowseal-diff { margin:8px 0 0; padding:10px; border-radius:10px; background:#09111f; border:1px solid var(--line); font-family:var(--mono); font-size:11px; line-height:1.45; white-space:pre-wrap; max-height:180px; overflow:auto; color:#cfe0f4; }
+.flowseal-diff .add { color:#86efac; }
+.flowseal-diff .del { color:#fca5a5; }
+.flowseal-details { margin-top:-4px; margin-bottom: 14px; padding: 10px 14px; border-radius: 14px; border:1px solid var(--line); background: rgba(24,36,58,.45); }
+.flowseal-details summary { cursor:pointer; color:#dbeafe; font-weight:600; }
+
+
 .cards { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
 .card { background: linear-gradient(180deg, rgba(24,36,58,.92), rgba(18,26,43,.92)); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; box-shadow: var(--shadow); }
 .card.wide { grid-column: 1 / -1; }

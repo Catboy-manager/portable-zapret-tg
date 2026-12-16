@@ -419,11 +419,105 @@ function renderUpdateState(state) {
   if (applyBtn) applyBtn.disabled = !state.staged;
 }
 
+function renderFlowsealState(state) {
+  const label = $('flowsealState');
+  const progress = $('flowsealProgress');
+  if (!label || !state) return;
+  const installed = state.installedVersion || '—';
+  const latest = state.latestVersion || '—';
+  let text = `Flowseal: установлен ${installed}`;
+  if (state.latestVersion) text += ` · latest ${latest}`;
+  if (state.error) text += ` · ошибка: ${String(state.error).slice(0, 120)}`;
+  label.textContent = text;
+  if (progress) {
+    const messages = {
+      idle: 'Нажмите «Проверить Flowseal», чтобы сравнить версии и конфиги.',
+      checking: 'Проверка релиза Flowseal…',
+      downloading: 'Скачивание архива Flowseal…',
+      extracting: 'Распаковка и сравнение конфигов…',
+      ready: 'Есть отличия — выберите файлы и нажмите «Синхронизировать выбранные».',
+      current: 'Отличий нет (или уже синхронизировано).',
+      applying: 'Применение выбранных изменений…',
+      error: 'Ошибка синхронизации Flowseal — подробности в логе.',
+    };
+    progress.textContent = state.message || messages[state.phase] || '...';
+  }
+  renderFlowsealPlan(state.plan, state.summary);
+  const applyBtn = $('btnApplyFlowseal');
+  if (applyBtn) {
+    const changed = (state.summary && state.summary.changed) || 0;
+    applyBtn.disabled = !(state.phase === 'ready' && changed > 0);
+  }
+}
+
+function renderFlowsealPlan(plan, summary) {
+  const box = $('flowsealDetails');
+  const list = $('flowsealPlanList');
+  const meta = $('flowsealPlanMeta');
+  const summaryEl = $('flowsealSummary');
+  if (!box || !list) return;
+  const items = Array.isArray(plan) ? plan : [];
+  const changed = items.filter((x) => x.status !== 'same');
+  box.classList.toggle('hidden', items.length === 0);
+  if (summaryEl) summaryEl.textContent = changed.length ? `Отличия Flowseal (${changed.length})` : 'Отличия Flowseal (нет)';
+  if (meta) meta.textContent = summary ? `всего ${summary.total}, изменить ${summary.change}, добавить ${summary.add}, без изменений ${summary.same}` : '';
+  list.innerHTML = '';
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'flowseal-item';
+    const head = document.createElement('div');
+    head.className = 'flowseal-item-head';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'flowseal-select';
+    cb.dataset.dest = item.dest;
+    // Lists are shown with diff but not selected by default to avoid overwriting local tweaks.
+    cb.checked = item.status !== 'same' && item.kind !== 'list-diff';
+    cb.disabled = item.status === 'same';
+    const name = document.createElement('code');
+    name.textContent = item.dest;
+    const badge = document.createElement('span');
+    badge.className = `flowseal-badge ${item.status}`;
+    badge.textContent = item.status === 'same' ? 'совпадает' : (item.status === 'add' ? 'новый' : 'изменён');
+    const kind = document.createElement('span');
+    kind.className = 'flowseal-kind';
+    kind.textContent = item.kind || '';
+    head.appendChild(cb);
+    head.appendChild(name);
+    head.appendChild(badge);
+    head.appendChild(kind);
+    row.appendChild(head);
+    if (item.diff && Array.isArray(item.diff.lines) && item.diff.lines.length) {
+      const pre = document.createElement('pre');
+      pre.className = 'flowseal-diff';
+      pre.innerHTML = item.diff.lines.map((l) => {
+        const cls = l.t === '+' ? 'add' : (l.t === '-' ? 'del' : '');
+        const txt = esc((l.t === '…' ? '…' : l.t) + ' ' + (l.s ?? ''));
+        return `<span class="${cls}">${txt}</span>`;
+      }).join('\n');
+      row.appendChild(pre);
+    }
+    list.appendChild(row);
+  }
+  const selectAll = $('flowsealSelectAll');
+  if (selectAll) {
+    selectAll.checked = changed.length > 0 && changed.every((c) => {
+      const el = list.querySelector(`input.flowseal-select[data-dest="${CSS.escape(c.dest)}"]`);
+      return !el || el.checked;
+    });
+  }
+}
+
+function selectedFlowsealDests() {
+  return Array.from(document.querySelectorAll('input.flowseal-select:checked')).map((el) => el.dataset.dest).filter(Boolean);
+}
+
 async function refresh() {
   try {
     const s = await window.api.getStatus();
     renderStatus(s);
     renderUpdateState(s.update);
+    renderFlowsealState(s.flowseal);
   } catch (e) { setBanner('Ошибка статуса: ' + e.message, 'error'); }
 }
 async function refreshLogs() {
@@ -556,6 +650,28 @@ window.addEventListener('DOMContentLoaded', () => {
     setBanner(r && r.ok ? 'Установка обновления… приложение перезапустится' : 'Обновление не готово к установке', r && r.ok ? 'ok' : 'warn');
   });
   if (window.api.onUpdateProgress) unsubscribeUpdateProgress = window.api.onUpdateProgress((data) => renderUpdateState(data));
+
+  const btnCheckFlowseal = $('btnCheckFlowseal');
+  if (btnCheckFlowseal) btnCheckFlowseal.onclick = () => withBusy(btnCheckFlowseal, 'Проверка…', async () => {
+    const r = await window.api.checkFlowseal();
+    renderFlowsealState(r);
+    const changed = (r && r.summary && r.summary.changed) || 0;
+    setBanner(changed ? `Flowseal: найдено отличий ${changed}. Выберите файлы и синхронизируйте.` : 'Flowseal: отличий не найдено', changed ? 'warn' : 'ok');
+  });
+  const btnApplyFlowseal = $('btnApplyFlowseal');
+  if (btnApplyFlowseal) btnApplyFlowseal.onclick = () => withBusy(btnApplyFlowseal, 'Синхронизация…', async () => {
+    const selected = selectedFlowsealDests();
+    if (!selected.length) { setBanner('Не выбрано ни одного файла для синхронизации', 'warn'); return; }
+    const r = await window.api.applyFlowsealSync({ selected });
+    renderFlowsealState(r);
+    await refresh();
+    setBanner(r && r.ok ? `Flowseal синхронизирован: ${(r.applied||[]).length} файл(ов)` : 'Синхронизация Flowseal не выполнена', r && r.ok ? 'ok' : 'warn');
+  });
+  const flowsealSelectAll = $('flowsealSelectAll');
+  if (flowsealSelectAll) flowsealSelectAll.addEventListener('change', () => {
+    document.querySelectorAll('input.flowseal-select:not(:disabled)').forEach((el) => { el.checked = flowsealSelectAll.checked; });
+  });
+  if (window.api.onFlowsealProgress) window.api.onFlowsealProgress((data) => renderFlowsealState(data));
 
   $('btnRefresh').onclick = () => withBusy($('btnRefresh'), 'Обновление…', async () => { await refresh(); await refreshLogs(); setBanner('Статус обновлён', 'ok'); });
   const btnDiag = $('btnExportDiag'); if (btnDiag) btnDiag.onclick = () => withBusy(btnDiag, 'Экспорт...', async () => { const r = await window.api.exportDiagnostics(); if (r && r.ok) setBanner('Диагностика сохранена: ' + r.path, 'ok'); else if (r && !r.canceled) setBanner('Не удалось экспортировать диагностику', 'error'); });

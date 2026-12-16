@@ -16,6 +16,7 @@ const { redact, systemInfo } = require('./src/telemetry');
 const { buildProfileMatrix, runFullSelection, createRunToken, MATRIX_ROWS } = require('./src/profile-matrix');
 const { normalizeHealthTargets } = require('./src/targets');
 const { compareVersions, parseLatestRelease, verifySha256, planUpdate, buildApplyScript } = require('./src/updater');
+const flowseal = require('./src/flowseal');
 
 Menu.setApplicationMenu(null);
 app.setName('ZapretTG');
@@ -52,6 +53,20 @@ let updateState = {
   available: false, checkedAt: null, error: null, staged: false,
 };
 let updateInfo = null;
+
+let flowsealState = {
+  phase: 'idle',
+  installedVersion: null,
+  latestVersion: null,
+  available: false,
+  checkedAt: null,
+  error: null,
+  plan: null,
+  summary: null,
+  assetName: null,
+};
+let flowsealInfo = null;
+let flowsealStaging = null;
 
 function isAdminSync() {
   try {
@@ -163,6 +178,7 @@ async function getStatus() {
     }),
     telemetry: { enabled: settings.telemetryEnabled !== false, file: storage.telemetryFile },
     update: { ...updateState },
+    flowseal: { ...flowsealState, installedVersion: flowsealState.installedVersion || flowseal.readInstalledVersion(RUNTIME_DIR) },
   };
 }
 
@@ -662,6 +678,100 @@ registerHandler('cancelRunAllProfiles', async () => {
   runToken.cancel();
   return { ok: true };
 });
+
+function setFlowsealState(patch, message) {
+  flowsealState = { ...flowsealState, ...patch };
+  emit('flowseal-progress', { ...flowsealState, message: message || '' });
+}
+
+async function checkFlowseal() {
+  setFlowsealState({ phase: 'checking', error: null, plan: null, summary: null });
+  try {
+    const res = await fetch(flowseal.RELEASES_URL, {
+      headers: { 'User-Agent': 'ZapretTG-FlowsealSync', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
+    const info = flowseal.parseLatestRelease(await res.json());
+    const installedVersion = flowseal.readInstalledVersion(RUNTIME_DIR);
+    const available = installedVersion ? flowseal.compareVersions(info.version, installedVersion) > 0 : true;
+    flowsealInfo = info;
+    // download & plan
+    setFlowsealState({ phase: 'downloading', installedVersion, latestVersion: info.version, available, checkedAt: new Date().toISOString(), assetName: info.assetName }, 'Скачивание архива Flowseal…');
+    const dl = await fetch(info.assetUrl, { headers: { 'User-Agent': 'ZapretTG-FlowsealSync' }, signal: AbortSignal.timeout(180000) });
+    if (!dl.ok) throw new Error(`download HTTP ${dl.status}`);
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of dl.body) {
+      total += chunk.length;
+      if (total > MAX_UPDATE_BYTES) throw new Error('archive is too large');
+      chunks.push(chunk);
+    }
+    const archive = Buffer.concat(chunks);
+    fs.mkdirSync(UPDATES_DIR, { recursive: true });
+    const zipPath = path.join(UPDATES_DIR, 'flowseal.zip');
+    fs.writeFileSync(zipPath, archive);
+    const stagingDir = path.join(UPDATES_DIR, 'flowseal-staging');
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+    fs.mkdirSync(stagingDir, { recursive: true });
+    setFlowsealState({ phase: 'extracting' }, 'Распаковка и сравнение…');
+    const entries = flowseal.listZipEntries(zipPath);
+    flowseal.extractZip(zipPath, stagingDir);
+    flowsealStaging = { stagingDir, entries, zipPath };
+    const plan = flowseal.planSync({ stagingDir, runtimeDir: RUNTIME_DIR, entries });
+    const summary = flowseal.summarizePlan(plan);
+    flowsealState = {
+      ...flowsealState,
+      phase: summary.changed.length ? 'ready' : 'current',
+      installedVersion,
+      latestVersion: info.version,
+      available,
+      checkedAt: new Date().toISOString(),
+      error: null,
+      plan,
+      summary: { total: summary.total, add: summary.add, change: summary.change, same: summary.same, changed: summary.changed.length },
+      assetName: info.assetName,
+    };
+    emit('flowseal-progress', { ...flowsealState, message: summary.changed.length ? `Найдено отличий: ${summary.changed.length}` : 'Отличий в конфигурациях Flowseal не найдено' });
+    return { ok: true, ...flowsealState };
+  } catch (e) {
+    const message = e && e.message ? e.message : String(e);
+    flowsealState = { ...flowsealState, phase: 'error', error: message };
+    emit('flowseal-progress', { ...flowsealState, message });
+    throw e;
+  }
+}
+
+async function applyFlowsealSync(payload = {}) {
+  if (!flowsealStaging || !flowsealState.plan) return { ok: false, reason: 'no-plan' };
+  const selected = Array.isArray(payload.selected) && payload.selected.length ? new Set(payload.selected) : null;
+  setFlowsealState({ phase: 'applying' }, 'Применение синхронизации Flowseal…');
+  try {
+    const { stagingDir, entries } = flowsealStaging;
+    const result = flowseal.applySyncPlan({ stagingDir, runtimeDir: RUNTIME_DIR, entries, selectedDests: selected });
+    // refresh installed version from service.bat after sync
+    const installedVersion = flowseal.readInstalledVersion(RUNTIME_DIR);
+    const plan = flowseal.planSync({ stagingDir, runtimeDir: RUNTIME_DIR, entries });
+    const summary = flowseal.summarizePlan(plan);
+    flowsealState = {
+      ...flowsealState,
+      phase: summary.changed.length ? 'ready' : 'current',
+      installedVersion,
+      error: null,
+      plan,
+      summary: { total: summary.total, add: summary.add, change: summary.change, same: summary.same, changed: summary.changed.length },
+    };
+    storage.log('info', 'Flowseal sync applied', { applied: result.applied.length, installedVersion });
+    invalidateStatusCache();
+    emit('flowseal-progress', { ...flowsealState, message: `Синхронизировано файлов: ${result.applied.length}` });
+    return { ok: true, applied: result.applied, ...flowsealState };
+  } catch (e) {
+    const message = e && e.message ? e.message : String(e);
+    flowsealState = { ...flowsealState, phase: 'error', error: message };
+    emit('flowseal-progress', { ...flowsealState, message });
+    throw e;
+  }
+}
 registerHandler('getUpdateState', async () => ({ ok: true, ...updateState }));
 registerHandler('checkForUpdates', async () => await checkForUpdates());
 registerHandler('downloadUpdate', async () => await downloadUpdate());
