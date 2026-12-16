@@ -33,6 +33,11 @@ test('parseLatestRelease extracts version, asset URL and checksum', () => {
   assert.equal(r.sha256, 'a'.repeat(64));
 });
 
+test('parseLatestRelease accepts SHA256 wrapped in backticks', () => {
+  const r = parseLatestRelease(release({ body: 'Portable build.\nSHA256: ' + 'b'.repeat(64) + '\n' }));
+  assert.equal(r.sha256, 'b'.repeat(64));
+});
+
 test('parseLatestRelease rejects a release without SHA256 in the body', () => {
   assert.throws(() => parseLatestRelease(release({ body: 'no checksum here' })), /SHA256/);
 });

@@ -4,7 +4,7 @@ const crypto = require('crypto');
 
 const PRESERVED = ['config', 'history', 'logs', 'RUN_AS_ADMIN.txt'];
 const ASSET_PATTERN = /ZapretTG-(\d+\.\d+\.\d+)-win-x64\.zip/i;
-const SHA_PATTERN = /SHA256:\s*([0-9a-f]{64})/i;
+const SHA_PATTERN = /SHA256:\s*`?([0-9a-f]{64})`?/i;
 const ALLOWED_ASSET_HOSTS = ['github.com', 'objects.githubusercontent.com'];
 
 function normalizeVersion(value) {
