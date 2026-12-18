@@ -7,6 +7,7 @@ const {
   verifySha256,
   planUpdate,
   buildApplyScript,
+  shouldAutoUpdate,
 } = require('../src/updater');
 
 function release(overrides = {}) {
@@ -34,8 +35,17 @@ test('parseLatestRelease extracts version, asset URL and checksum', () => {
 });
 
 test('parseLatestRelease accepts SHA256 wrapped in backticks', () => {
-  const r = parseLatestRelease(release({ body: 'Portable build.\nSHA256: ' + 'b'.repeat(64) + '\n' }));
-  assert.equal(r.sha256, 'b'.repeat(64));
+  const sha = 'b'.repeat(64);
+  const r = parseLatestRelease(release({ body: 'Portable build.\nSHA256: `' + sha + '`\n' }));
+  assert.equal(r.sha256, sha);
+});
+
+test('shouldAutoUpdate respects enable flag, interval minimum and busy state', () => {
+  assert.equal(shouldAutoUpdate({ autoUpdate: true, autoUpdateCheckSec: 30 }, { busy: false }), false);
+  assert.equal(shouldAutoUpdate({ autoUpdate: false, autoUpdateCheckSec: 1800 }, { busy: false }), false);
+  assert.equal(shouldAutoUpdate({ autoUpdate: true, autoUpdateCheckSec: 1800 }, { busy: true }), false);
+  assert.equal(shouldAutoUpdate({ autoUpdate: true, autoUpdateCheckSec: 1800 }, { busy: false }), true);
+  assert.equal(shouldAutoUpdate({}, { busy: false }), false);
 });
 
 test('parseLatestRelease rejects a release without SHA256 in the body', () => {

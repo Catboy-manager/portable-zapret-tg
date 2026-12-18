@@ -57,6 +57,8 @@ function gatherSettingsPatch() {
     autoSelect: $('chkAutoSelect').checked,
     tgAutoStart: $('chkTgAuto').checked,
     telemetryEnabled: $('chkTelemetry') ? $('chkTelemetry').checked : true,
+    autoUpdate: $('chkAutoUpdate') ? $('chkAutoUpdate').checked : true,
+    autoUpdateCheckSec: Number($('autoUpdateCheckSec')?.value) || 1800,
     tgProxy: {
       host: $('tgHost').value || '127.0.0.1',
       port: Number($('tgPort').value) || 1080,
@@ -379,6 +381,8 @@ function renderStatus(s) {
   $('chkAutoSelect').checked = !!s.settings.autoSelect;
   $('chkTgAuto').checked = !!s.settings.tgAutoStart;
   const telemetryBox = $('chkTelemetry'); if (telemetryBox) telemetryBox.checked = s.telemetry?.enabled !== false;
+  const autoUpdateBox = $('chkAutoUpdate'); if (autoUpdateBox) autoUpdateBox.checked = s.settings?.autoUpdate !== false;
+  const autoUpdateSec = $('autoUpdateCheckSec'); if (autoUpdateSec) autoUpdateSec.value = s.settings?.autoUpdateCheckSec || 1800;
   const vpnCfg = (s.settings && s.settings.vpnPause) || {};
   const vpnAdapters = $('vpnAdapters'); if (vpnAdapters) vpnAdapters.value = (vpnCfg.adapters || []).join(', ');
   const vpnProcesses = $('vpnProcesses'); if (vpnProcesses) vpnProcesses.value = (vpnCfg.processes || []).join(', ');
@@ -730,7 +734,7 @@ window.addEventListener('DOMContentLoaded', () => {
   $('btnSaveVpn').onclick = () => withBusy($('btnSaveVpn'), 'Сохранение:', async () => { await saveAndRefresh(); setBanner('Настройки VPN-паузы сохранены', 'ok'); });
   $('btnReloadLogs').onclick = () => refreshLogs();
 
-  ['monInterval','monTimeout','monFail','monCooldown','chkAutoSwitch','chkAutoSelect','chkTgAuto','chkTelemetry','tgHost','tgPort','tgSecret','vpnAdapters','vpnProcesses','vpnPauseDelay','vpnResumeDelay'].forEach(id => {
+  ['monInterval','monTimeout','monFail','monCooldown','chkAutoSwitch','chkAutoSelect','chkTgAuto','chkTelemetry','chkAutoUpdate','autoUpdateCheckSec','tgHost','tgPort','tgSecret','vpnAdapters','vpnProcesses','vpnPauseDelay','vpnResumeDelay'].forEach(id => {
     const el = $(id); if (!el) return;
     el.addEventListener('change', scheduleSettingsSave);
   });

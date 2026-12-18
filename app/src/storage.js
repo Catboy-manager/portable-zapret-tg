@@ -35,6 +35,8 @@ class Storage {
     return {
       autoSelect: true,
       autoSwitchEnabled: true,
+      autoUpdate: true,
+      autoUpdateCheckSec: 1800,
       telemetryEnabled: true,
       monitorIntervalSec: 120,
       probeTimeoutMs: 6000,

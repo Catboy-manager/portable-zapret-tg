@@ -52,6 +52,14 @@ function parseLatestRelease(payload) {
   };
 }
 
+function shouldAutoUpdate(settings, state) {
+  if (!settings || settings.autoUpdate === false) return false;
+  const interval = Number(settings.autoUpdateCheckSec);
+  if (!Number.isFinite(interval) || interval < 60) return false;
+  if (!state) return false;
+  return !state.busy;
+}
+
 function verifySha256(buffer, expected) {
   if (!/^[0-9a-f]{64}$/i.test(String(expected || ''))) return false;
   if (!Buffer.isBuffer(buffer)) return false;
@@ -146,6 +154,7 @@ Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
 module.exports = {
   compareVersions,
   parseLatestRelease,
+  shouldAutoUpdate,
   verifySha256,
   planUpdate,
   buildApplyScript,

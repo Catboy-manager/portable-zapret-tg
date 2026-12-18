@@ -15,7 +15,7 @@ const { RecoveryTrigger } = require('./src/recovery');
 const { redact, systemInfo } = require('./src/telemetry');
 const { buildProfileMatrix, runFullSelection, createRunToken, MATRIX_ROWS } = require('./src/profile-matrix');
 const { normalizeHealthTargets } = require('./src/targets');
-const { compareVersions, parseLatestRelease, verifySha256, planUpdate, buildApplyScript } = require('./src/updater');
+const { compareVersions, parseLatestRelease, shouldAutoUpdate, verifySha256, planUpdate, buildApplyScript } = require('./src/updater');
 const flowseal = require('./src/flowseal');
 
 Menu.setApplicationMenu(null);
@@ -440,12 +440,54 @@ async function applyUpdate() {
   return { ok: true, restarting: true, version: updateInfo.version };
 }
 
+let autoUpdateTimer = null;
+let autoUpdateRunning = false;
+
+async function autoUpdateTick() {
+  if (autoUpdateRunning) return;
+  let settings;
+  try {
+    settings = storage.loadSettings();
+  } catch (e) {
+    return;
+  }
+  if (!shouldAutoUpdate(settings, { busy: Boolean(runToken) })) return;
+  autoUpdateRunning = true;
+  try {
+    const check = await checkForUpdates();
+    if (!check.ok || !check.available) return;
+    storage.log('info', 'Auto-update: new version available', { version: check.latestVersion });
+    const download = await downloadUpdate();
+    if (!download.ok || download.alreadyCurrent || !download.staged) return;
+    storage.log('info', 'Auto-update: applying staged update', { version: download.version });
+    await applyUpdate();
+  } catch (e) {
+    storage.log('warn', 'Auto-update failed', { error: e && e.message ? e.message : String(e) });
+  } finally {
+    autoUpdateRunning = false;
+  }
+}
+
+function scheduleAutoUpdate(settings) {
+  if (autoUpdateTimer) {
+    clearInterval(autoUpdateTimer);
+    autoUpdateTimer = null;
+  }
+  if (!settings || settings.autoUpdate === false) return;
+  const seconds = Number(settings.autoUpdateCheckSec);
+  if (!Number.isFinite(seconds) || seconds < 60) return;
+  setTimeout(() => { autoUpdateTick().catch(() => {}); }, 15000).unref();
+  autoUpdateTimer = setInterval(() => { autoUpdateTick().catch(() => {}); }, seconds * 1000);
+  autoUpdateTimer.unref();
+}
+
 app.whenReady().then(async () => {
   try {
     ensureUserLists(RUNTIME_DIR);
     const settings = storage.loadSettings();
     // Ensure defaults persisted
     storage.saveSettings(settings);
+    scheduleAutoUpdate(settings);
     storage.recordTelemetry('app', systemInfo(BASE_DIR, {
       event: 'app_start',
       packaged: app.isPackaged,
@@ -541,6 +583,7 @@ registerHandler('saveSettings', async (_e, patch) => {
   const cur = storage.loadSettings();
   const next = { ...cur, ...(patch||{}) , tgProxy: { ...(cur.tgProxy||{}), ...((patch||{}).tgProxy||{}) }, vpnPause: { ...(cur.vpnPause||{}), ...((patch||{}).vpnPause||{}) } };
   storage.saveSettings(next);
+  scheduleAutoUpdate(next);
   storage.log('info', 'Settings updated');
   invalidateStatusCache();
   if (runToken) {
