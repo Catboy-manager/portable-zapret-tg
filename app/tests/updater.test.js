@@ -8,6 +8,7 @@ const {
   planUpdate,
   buildApplyScript,
   shouldAutoUpdate,
+  fetchJsonWithRetry,
 } = require('../src/updater');
 
 function release(overrides = {}) {
@@ -38,6 +39,18 @@ test('parseLatestRelease accepts SHA256 wrapped in backticks', () => {
   const sha = 'b'.repeat(64);
   const r = parseLatestRelease(release({ body: 'Portable build.\nSHA256: `' + sha + '`\n' }));
   assert.equal(r.sha256, sha);
+});
+
+test('fetchJsonWithRetry retries transient fetch failures', async () => {
+  let calls = 0;
+  const fakeFetch = async () => {
+    calls += 1;
+    if (calls < 2) throw new Error('fetch failed');
+    return { ok: true, json: async () => ({ tag_name: 'v1.3.5' }) };
+  };
+  const data = await fetchJsonWithRetry(fakeFetch, 'https://api.github.com/test', {}, 2);
+  assert.equal(data.tag_name, 'v1.3.5');
+  assert.equal(calls, 2);
 });
 
 test('shouldAutoUpdate respects enable flag, interval minimum and busy state', () => {

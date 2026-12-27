@@ -15,7 +15,7 @@ const { RecoveryTrigger } = require('./src/recovery');
 const { redact, systemInfo } = require('./src/telemetry');
 const { buildProfileMatrix, runFullSelection, createRunToken, MATRIX_ROWS } = require('./src/profile-matrix');
 const { normalizeHealthTargets } = require('./src/targets');
-const { compareVersions, parseLatestRelease, shouldAutoUpdate, verifySha256, planUpdate, buildApplyScript } = require('./src/updater');
+const { compareVersions, parseLatestRelease, fetchJsonWithRetry, shouldAutoUpdate, verifySha256, planUpdate, buildApplyScript } = require('./src/updater');
 const flowseal = require('./src/flowseal');
 
 Menu.setApplicationMenu(null);
@@ -333,12 +333,10 @@ function runCommand(file, args) {
 async function checkForUpdates() {
   setUpdateState({ phase: 'checking', error: null });
   try {
-    const res = await fetch(RELEASES_URL, {
+    const info = parseLatestRelease(await fetchJsonWithRetry(fetch, RELEASES_URL, {
       headers: { 'User-Agent': 'ZapretTG-Updater', Accept: 'application/vnd.github+json' },
       signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
-    const info = parseLatestRelease(await res.json());
+    }));
     const available = compareVersions(info.version, app.getVersion()) > 0;
     updateInfo = info;
     updateState = {
@@ -768,12 +766,10 @@ function setFlowsealState(patch, message) {
 async function checkFlowseal() {
   setFlowsealState({ phase: 'checking', error: null, plan: null, summary: null });
   try {
-    const res = await fetch(flowseal.RELEASES_URL, {
+    const info = flowseal.parseLatestRelease(await fetchJsonWithRetry(fetch, flowseal.RELEASES_URL, {
       headers: { 'User-Agent': 'ZapretTG-FlowsealSync', Accept: 'application/vnd.github+json' },
       signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
-    const info = flowseal.parseLatestRelease(await res.json());
+    }));
     const installedVersion = flowseal.readInstalledVersion(RUNTIME_DIR);
     const available = installedVersion ? flowseal.compareVersions(info.version, installedVersion) > 0 : true;
     flowsealInfo = info;

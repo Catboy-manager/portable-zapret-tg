@@ -52,6 +52,21 @@ function parseLatestRelease(payload) {
   };
 }
 
+async function fetchJsonWithRetry(fetchImpl, url, options, attempts = 3) {
+  let last;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      const res = await fetchImpl(url, options);
+      if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
+      return await res.json();
+    } catch (e) {
+      last = e;
+      if (i < attempts - 1) await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
+    }
+  }
+  throw last;
+}
+
 function shouldAutoUpdate(settings, state) {
   if (!settings || settings.autoUpdate === false) return false;
   const interval = Number(settings.autoUpdateCheckSec);
@@ -165,6 +180,7 @@ Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
 module.exports = {
   compareVersions,
   parseLatestRelease,
+  fetchJsonWithRetry,
   shouldAutoUpdate,
   verifySha256,
   planUpdate,
