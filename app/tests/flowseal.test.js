@@ -11,6 +11,7 @@ const {
   shouldSyncFile,
   planSync,
   summarizePlan,
+  autoSelectDests,
   diffLines,
 } = require('../src/flowseal');
 
@@ -73,6 +74,22 @@ test('planSync reports add/change/same and diff for lists', () => {
   assert.equal(list.status, 'change');
   assert.ok(list.diff.changed);
   assert.ok(list.diff.lines.some((l) => l.t === '+' && l.s === 'b.com'));
+});
+
+test('autoSelectDests picks profiles and runtime files but never lists', () => {
+  const plan = [
+    { dest: 'general (ALT).bat', kind: 'profile', status: 'change' },
+    { dest: 'bin/winws2.exe', kind: 'runtime', status: 'change' },
+    { dest: 'lua/zapret-lib.lua', kind: 'runtime', status: 'add' },
+    { dest: 'service.bat', kind: 'profile', status: 'same' },
+    { dest: 'lists/list-general.txt', kind: 'list-diff', status: 'change' },
+    { dest: 'lists/ipset-all.txt', kind: 'list-diff', status: 'add' },
+  ];
+  assert.deepEqual(autoSelectDests(plan), [
+    'general (ALT).bat',
+    'bin/winws2.exe',
+    'lua/zapret-lib.lua',
+  ]);
 });
 
 test('diffLines marks added and removed lines', () => {

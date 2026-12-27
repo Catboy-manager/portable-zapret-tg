@@ -230,6 +230,17 @@ function findEntryForInner(entries, inner) {
   throw new Error(`entry not found for ${inner}`);
 }
 
+// Safe scope for unattended sync: profiles, service.bat, bin/ and lua/.
+// Lists stay preview-only so local tweaks are never overwritten silently.
+const AUTO_KINDS = new Set(['profile', 'runtime']);
+
+function autoSelectDests(plan) {
+  if (!Array.isArray(plan)) return [];
+  return plan
+    .filter((a) => a && a.status !== 'same' && AUTO_KINDS.has(a.kind))
+    .map((a) => a.dest);
+}
+
 function summarizePlan(plan) {
   const counts = { add: 0, change: 0, same: 0 };
   for (const a of plan) counts[a.status] = (counts[a.status] || 0) + 1;
@@ -254,6 +265,7 @@ module.exports = {
   extractZip,
   planSync,
   applySyncPlan,
+  autoSelectDests,
   diffLines,
   summarizePlan,
 };

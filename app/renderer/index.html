@@ -231,7 +231,9 @@
             <label class="check"><input id="chkTgAuto" type="checkbox"> Автозапуск TgWsProxy</label>
             <label class="check"><input id="chkTelemetry" type="checkbox"> Подробная телеметрия (локально)</label>
             <label class="check"><input id="chkAutoUpdate" type="checkbox"> Автообновление из GitHub Releases</label>
+            <label class="check"><input id="chkAutoFlowseal" type="checkbox"> Автосинхронизация runtime Flowseal</label>
           </div>
+          <div class="hint">Автосинхронизация обновляет профили (general*.bat), service.bat, bin и lua; списки list/ipset показываются по diff и применяются вручную. Локальные *-user.txt, .backup, targets.txt и TgWsProxy не трогаются.</div>
           <div class="field-row">
             <label class="field"><span>Проверка обновлений, сек</span><input id="autoUpdateCheckSec" type="number" min="60" step="60"></label>
           </div>

@@ -443,7 +443,33 @@ async function applyUpdate() {
 let autoUpdateTimer = null;
 let autoUpdateRunning = false;
 
-async function autoUpdateTick() {
+async function autoFlowsealSync() {
+  const settings = storage.loadSettings();
+  if (settings.autoFlowsealSync === false) return;
+  await checkFlowseal();
+  const selected = flowseal.autoSelectDests(flowsealState.plan);
+  if (!selected.length) return;
+  const result = await applyFlowsealSync({ selected });
+  if (!result.ok || !result.applied || !result.applied.length) return;
+  storage.log('info', 'Auto Flowseal sync applied', {
+    applied: result.applied.length,
+    files: result.applied.map((a) => a.dest),
+  });
+  // Re-apply the active profile so synced winws/bin/lua/general*.bat take effect.
+  if (!runToken) {
+    const active = settings.activeProfile || settings.lastGoodProfile;
+    if (active) {
+      try {
+        await applyProfile(active, { manual: false });
+        storage.log('info', 'Auto Flowseal sync: profile re-applied', { profile: active });
+      } catch (e) {
+        storage.log('warn', 'Auto Flowseal sync: profile re-apply failed', { error: e && e.message ? e.message : String(e) });
+      }
+    }
+  }
+}
+
+async function autoMaintenanceTick() {
   if (autoUpdateRunning) return;
   let settings;
   try {
@@ -451,18 +477,28 @@ async function autoUpdateTick() {
   } catch (e) {
     return;
   }
-  if (!shouldAutoUpdate(settings, { busy: Boolean(runToken) })) return;
+  const canUpdate = shouldAutoUpdate(settings, { busy: Boolean(runToken) });
+  const canFlowseal = settings.autoFlowsealSync !== false && !runToken;
+  if (!canUpdate && !canFlowseal) return;
   autoUpdateRunning = true;
   try {
-    const check = await checkForUpdates();
-    if (!check.ok || !check.available) return;
-    storage.log('info', 'Auto-update: new version available', { version: check.latestVersion });
-    const download = await downloadUpdate();
-    if (!download.ok || download.alreadyCurrent || !download.staged) return;
-    storage.log('info', 'Auto-update: applying staged update', { version: download.version });
-    await applyUpdate();
+    if (canUpdate) {
+      const check = await checkForUpdates();
+      if (check.ok && check.available) {
+        storage.log('info', 'Auto-update: new version available', { version: check.latestVersion });
+        const download = await downloadUpdate();
+        if (download.ok && !download.alreadyCurrent && download.staged) {
+          storage.log('info', 'Auto-update: applying staged update', { version: download.version });
+          await applyUpdate();
+          return; // app is restarting
+        }
+      }
+    }
+    if (canFlowseal) {
+      await autoFlowsealSync();
+    }
   } catch (e) {
-    storage.log('warn', 'Auto-update failed', { error: e && e.message ? e.message : String(e) });
+    storage.log('warn', 'Auto maintenance failed', { error: e && e.message ? e.message : String(e) });
   } finally {
     autoUpdateRunning = false;
   }
@@ -473,11 +509,13 @@ function scheduleAutoUpdate(settings) {
     clearInterval(autoUpdateTimer);
     autoUpdateTimer = null;
   }
-  if (!settings || settings.autoUpdate === false) return;
-  const seconds = Number(settings.autoUpdateCheckSec);
-  if (!Number.isFinite(seconds) || seconds < 60) return;
-  setTimeout(() => { autoUpdateTick().catch(() => {}); }, 15000).unref();
-  autoUpdateTimer = setInterval(() => { autoUpdateTick().catch(() => {}); }, seconds * 1000);
+  if (!settings) return;
+  const updateOn = shouldAutoUpdate(settings, { busy: false });
+  const flowsealOn = settings.autoFlowsealSync !== false;
+  if (!updateOn && !flowsealOn) return;
+  const seconds = Math.max(60, Number(settings.autoUpdateCheckSec) || 1800);
+  setTimeout(() => { autoMaintenanceTick().catch(() => {}); }, 15000).unref();
+  autoUpdateTimer = setInterval(() => { autoMaintenanceTick().catch(() => {}); }, seconds * 1000);
   autoUpdateTimer.unref();
 }
 

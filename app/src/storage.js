@@ -37,6 +37,7 @@ class Storage {
       autoSwitchEnabled: true,
       autoUpdate: true,
       autoUpdateCheckSec: 1800,
+      autoFlowsealSync: true,
       telemetryEnabled: true,
       monitorIntervalSec: 120,
       probeTimeoutMs: 6000,
