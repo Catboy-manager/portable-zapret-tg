@@ -1,5 +1,9 @@
 const RESUME_DELAY_MS = 20000;
 const DEGRADATION_DELAY_MS = 0;
+// A full run restarts winws for every profile, so a provider that stays degraded
+// must not put the app into a permanent "check all profiles" carousel. Resume
+// recovery still uses the normal settings cooldown.
+const DEGRADATION_COOLDOWN_MS = 30 * 60 * 1000;
 const VALID_REASONS = new Set(['resume', 'degradation']);
 // runFullSelection can abort on a voice transition after RecoveryTrigger's own
 // guard has already passed. Both early and mid-run aborts must keep the
@@ -34,6 +38,7 @@ class RecoveryTrigger {
     this.timer = null;
     this.pendingReason = null;
     this.lastRunAt = -Infinity;
+    this.lastDegradationRunAt = -Infinity;
   }
 
   log(level, message, meta) {
@@ -115,9 +120,14 @@ class RecoveryTrigger {
       : {};
     const cooldownMs = Math.max(60, Number(settings.cooldownSec) || 600) * 1000;
     if (this.now() - this.lastRunAt < cooldownMs) return this.skip(reason, 'cooldown');
+    if (reason === 'degradation' && this.now() - this.lastDegradationRunAt < DEGRADATION_COOLDOWN_MS) {
+      return this.skip(reason, 'degradation-cooldown');
+    }
 
     const previousLastRunAt = this.lastRunAt;
+    const previousDegradationRunAt = this.lastDegradationRunAt;
     this.noteRun();
+    if (reason === 'degradation') this.lastDegradationRunAt = this.now();
     try {
       const result = await this.runFullRun(reason);
       // The run itself can hit a voice transition after our pre-flight guard:
@@ -125,6 +135,7 @@ class RecoveryTrigger {
       // undo the cooldown anchor as no full run actually completed.
       if (result && VOICE_ABORT_REASONS.has(result.reason)) {
         this.lastRunAt = previousLastRunAt;
+        this.lastDegradationRunAt = previousDegradationRunAt;
         return this.defer(reason);
       }
       const ok = !!(result && result.ok);
@@ -140,4 +151,4 @@ class RecoveryTrigger {
   }
 }
 
-module.exports = { RecoveryTrigger, RESUME_DELAY_MS, DEGRADATION_DELAY_MS };
+module.exports = { RecoveryTrigger, RESUME_DELAY_MS, DEGRADATION_DELAY_MS, DEGRADATION_COOLDOWN_MS };

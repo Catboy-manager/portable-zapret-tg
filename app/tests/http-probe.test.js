@@ -86,6 +86,38 @@ test('httpProbe falls back to the next resolved address when the first edge is d
   }
 });
 
+test('httpProbe uses the hostname for connection so zapret hostlist rules apply', async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Length': '2' });
+    res.end('ok');
+  });
+  await new Promise(r => server.listen(0, '127.0.0.2', r));
+  const requestedHosts = [];
+  const original = dns.lookup;
+  const originalRequest = http.request;
+  dns.lookup = (_hostname, options, callback) => {
+    const cb = typeof options === 'function' ? options : callback;
+    cb(null, [
+      { address: '127.0.0.1', family: 4 },
+      { address: '127.0.0.2', family: 4 },
+    ]);
+  };
+  http.request = (options, ...args) => {
+    requestedHosts.push(options.host);
+    return originalRequest(options, ...args);
+  };
+  try {
+    const r = await httpProbe(`http://probe-host.test:${server.address().port}/probe`, 5000);
+    assert.equal(r.ok, true);
+    assert.equal(r.status, 200);
+    assert.ok(requestedHosts.includes('probe-host.test'), 'request must connect by hostname, not raw IP');
+  } finally {
+    http.request = originalRequest;
+    dns.lookup = original;
+    server.close();
+  }
+});
+
 test('httpProbe records error code on refused connection', async () => {
   const r = await httpProbe('http://127.0.0.1:1/nope', 1000);
   assert.equal(r.ok, false);

@@ -1,6 +1,5 @@
 const https = require('https');
 const http = require('http');
-const dns = require('dns');
 const { exec } = require('./winws');
 const { readTargets, parseProfile, listProfiles } = require('./profiles');
 const { tcpReachable } = require('./tgproxy');
@@ -14,27 +13,12 @@ function sleep(ms){ return new Promise(r=>setTimeout(r, ms)); }
 // a larger limit every YouTube probe fails with HPE_HEADER_OVERFLOW and the
 // monitor wrongly treats a healthy profile as degraded.
 const PROBE_MAX_HEADER_SIZE = 256 * 1024;
-// Some ISPs blackhole individual Cloudflare/Google edges, so a name can resolve
-// to a mix of reachable and dead addresses. Try each address (IPv4 first) and
-// keep the whole probe inside one timeout budget.
-const PROBE_MAX_ADDRESSES = 4;
-const PROBE_ATTEMPT_TIMEOUT_MS = 1600;
-
-function lookupProbeAddresses(hostname) {
-  return new Promise((resolve) => {
-    try {
-      dns.lookup(hostname, { all: true }, (err, list) => {
-        if (err || !Array.isArray(list) || !list.length) return resolve(null);
-        const unique = [...new Map(list.map(a => [a.address, a])).values()];
-        // IPv4 first: broken IPv6 routes are common on the networks zapret runs on.
-        unique.sort((a, b) => (a.family || 0) - (b.family || 0));
-        resolve(unique.slice(0, PROBE_MAX_ADDRESSES));
-      });
-    } catch {
-      resolve(null);
-    }
-  });
-}
+// Connecting by hostname (instead of a manually resolved IP) keeps WinDivert
+// hostlist matching and Node's Happy Eyeballs working the same way as a browser.
+// Raw-IP probes with fake-TLS desync profiles produced false negatives and
+// triggered endless full-profile recovery runs. One retry with a fresh DNS
+// lookup covers rotating/blackholed Google and Cloudflare edges.
+const PROBE_RETRY_MIN_MS = 1200;
 
 function httpProbe(url, timeoutMs = 6000) {
   const started = Date.now();
@@ -71,11 +55,11 @@ function httpProbe(url, timeoutMs = 6000) {
     };
     deadlineTimer = setTimeout(abort, limitMs);
 
-    const attempt = (address) => new Promise((done) => {
+    const attempt = (budgetMs) => new Promise((done) => {
       if (settled) return done(null);
       const remaining = started + limitMs - Date.now();
       if (remaining <= 0) return done(null);
-      const attemptMs = Math.min(PROBE_ATTEMPT_TIMEOUT_MS, remaining);
+      const attemptMs = Math.min(budgetMs, remaining);
       let attemptTimer = null;
       const settle = (result) => {
         if (attemptTimer) clearTimeout(attemptTimer);
@@ -89,11 +73,12 @@ function httpProbe(url, timeoutMs = 6000) {
       try {
         const options = {
           method: 'GET',
-          host: address || hostname,
+          host: hostname,
           port,
           path,
           timeout: attemptMs,
           maxHeaderSize: PROBE_MAX_HEADER_SIZE,
+          autoSelectFamily: true,
           headers: {
             Host: hostHeader,
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) zapret-portable-monitor/1.0',
@@ -123,32 +108,13 @@ function httpProbe(url, timeoutMs = 6000) {
     });
 
     (async () => {
-      // When resolution itself fails, fall back to the hostname so the request
-      // still reports the real DNS error.
-      const seen = new Set();
-      let last = null;
-      for (let pass = 0; pass < 2; pass++) {
-        const list = await lookupProbeAddresses(hostname);
-        if (settled) return;
-        if (!list && pass === 0) {
-          const result = await attempt(null);
-          if (settled) return;
-          return finish(result || timeoutResult());
-        }
-        // Google/Cloudflare rotate A records; a second lookup often yields an
-        // edge that is not blackholed while the first set is.
-        const addresses = (list && list.length ? list.map(a => a.address) : [])
-          .filter(address => !seen.has(address));
-        if (!addresses.length) break;
-        for (const address of addresses) {
-          seen.add(address);
-          const result = await attempt(address);
-          if (settled) return;
-          if (!result) break;
-          last = result;
-          // An HTTP response is definitive: other edges would answer the same.
-          if (result.status !== undefined) return finish(result);
-        }
+      let last = await attempt(limitMs);
+      if (settled) return;
+      // An HTTP response is definitive: another edge would answer the same.
+      if (last && last.status !== undefined) return finish(last);
+      const remaining = started + limitMs - Date.now();
+      if (remaining >= PROBE_RETRY_MIN_MS) {
+        last = await attempt(remaining);
       }
       finish(last || timeoutResult());
     })();

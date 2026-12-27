@@ -112,6 +112,34 @@ test('cooldown suppresses a second automatic run', async () => {
   assert.ok(h.logs.some(x => x.message === 'Full run skipped (resume)' && x.meta.cause === 'cooldown'));
 });
 
+test('repeated degradation full runs are rate-limited to prevent a recovery carousel', async () => {
+  const h = harness();
+  h.recovery.request('degradation');
+  await h.fire();
+  assert.deepEqual(h.calls, ['degradation']);
+  // 10 minutes later: normal cooldown expired, but degradation must stay quiet
+  h.state.nowMs = 601000;
+  h.recovery.request('degradation');
+  await h.fire();
+  assert.deepEqual(h.calls, ['degradation']);
+  assert.ok(h.logs.some(x => x.message === 'Full run skipped (degradation)' && x.meta.cause === 'degradation-cooldown'));
+  // After the longer degradation interval, one more full run is allowed
+  h.state.nowMs = 31 * 60 * 1000;
+  h.recovery.request('degradation');
+  await h.fire();
+  assert.deepEqual(h.calls, ['degradation', 'degradation']);
+});
+
+test('resume recovery keeps using the configured cooldown', async () => {
+  const h = harness();
+  h.recovery.request('resume');
+  await h.fire();
+  h.state.nowMs = 601000;
+  h.recovery.request('resume');
+  await h.fire();
+  assert.deepEqual(h.calls, ['resume', 'resume']);
+});
+
 test('trigger logs and events carry only the reason, not settings', async () => {
   const h = harness();
   h.recovery.request('resume');
