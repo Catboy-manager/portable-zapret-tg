@@ -127,17 +127,28 @@ foreach ($name in $preserve) {
   }
 }
 
-$applied = $false
-for ($attempt = 0; $attempt -lt 20; $attempt++) {
-  try {
-    Get-ChildItem -LiteralPath $staging -Force | Copy-Item -Destination $appRoot -Recurse -Force -ErrorAction Stop
-    $applied = $true
-    break
-  } catch {
-    Start-Sleep -Milliseconds 500
+$stagedFiles = Get-ChildItem -LiteralPath $staging -Recurse -File -Force
+foreach ($f in $stagedFiles) {
+  $rel = $f.FullName.Substring($staging.Length).TrimStart([char]92, [char]47)
+  $dest = Join-Path $appRoot $rel
+  # Skip identical files so running binaries (e.g. winws2.exe) are never locked unnecessarily.
+  if (Test-Path -LiteralPath $dest -PathType Leaf) {
+    if ((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash) { continue }
   }
+  $destDir = Split-Path -Parent $dest
+  if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+  $copied = $false
+  for ($attempt = 0; $attempt -lt 20; $attempt++) {
+    try {
+      Copy-Item -LiteralPath $f.FullName -Destination $dest -Force -ErrorAction Stop
+      $copied = $true
+      break
+    } catch {
+      Start-Sleep -Milliseconds 500
+    }
+  }
+  if (-not $copied) { exit 2 }
 }
-if (-not $applied) { exit 2 }
 
 foreach ($name in $preserve) {
   $saved = Join-Path $backup $name

@@ -100,9 +100,11 @@ test('buildApplyScript waits for exit, retries locked files and relaunches', () 
   assert.match(script, /Remove-Item/);
 });
 
-test('buildApplyScript expands every staged item instead of a literal wildcard', () => {
+test('buildApplyScript copies staged files individually and skips identical ones', () => {
   const script = buildApplyScript({ appRoot: 'C:\\Apps\\Zapret', stagingDir: 'C:\\Apps\\Zapret\\.updates\\staging', parentPid: 1 });
-  assert.match(script, /Get-ChildItem -LiteralPath \$staging -Force \| Copy-Item -Destination \$appRoot -Recurse -Force/);
+  assert.match(script, /Get-ChildItem -LiteralPath \$staging -Recurse -File -Force/);
+  assert.match(script, /Get-FileHash/);
+  assert.match(script, /Copy-Item -LiteralPath \$f\.FullName -Destination \$dest/);
   assert.doesNotMatch(script, /Copy-Item -LiteralPath \(Join-Path \$staging '\*'\)/);
 });
 
