@@ -83,6 +83,18 @@ test('buildApplyScript keeps local-state backup outside staging and removes both
   assert.match(script, /Remove-Item -LiteralPath \$backup -Recurse -Force/);
 });
 
+test('buildApplyScript starts with UTF-8 BOM and logs failures to apply-last-error.log', () => {
+  const script = buildApplyScript({
+    appRoot: 'F:\\Папка\\ZapretTG',
+    stagingDir: 'F:\\Папка\\ZapretTG\\.updates\\staging-1.3.8',
+    parentPid: 7,
+  });
+  assert.equal(script.charCodeAt(0), 0xfeff, 'UTF-8 BOM prevents PowerShell 5.1 from reading Cyrillic paths as ANSI');
+  assert.match(script, /apply-last-error\.log/);
+  assert.match(script, /try \{/);
+  assert.match(script, /\} catch \{/);
+});
+
 test('main.js downloadUpdate uses unique staging and applyUpdate uses the staged dir', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   function bodyOf(name) {

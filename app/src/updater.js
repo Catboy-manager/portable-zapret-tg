@@ -161,10 +161,15 @@ function createStagingDir(updatesDir, version, deps) {
 function buildApplyScript({ appRoot, stagingDir, exeName = 'ZapretTG.exe', parentPid }) {
   if (!appRoot || !stagingDir) throw new Error('appRoot and stagingDir are required');
   const pid = Number(parentPid) || 0;
-  return `@'
+  // Leading U+FEFF is written as a UTF-8 BOM so Windows PowerShell 5.1 decodes the
+  // script as UTF-8 instead of ANSI (prevents mangled Cyrillic appRoot/stagingDir).
+  return `\uFEFF@'
 ZapretTG update handoff
 '@ | Out-Null
 $ErrorActionPreference = 'Stop'
+$logDir = Split-Path -Parent ${psQuote(stagingDir)}
+$errLog = Join-Path $logDir 'apply-last-error.log'
+try {
 $appRoot = ${psQuote(appRoot)}
 $staging = ${psQuote(stagingDir)}
 $exeName = ${psQuote(exeName)}
@@ -217,9 +222,15 @@ foreach ($name in $preserve) {
   }
 }
 
-Start-Process -FilePath (Join-Path $appRoot $exeName) -WorkingDirectory $appRoot
 Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $errLog -Force -ErrorAction SilentlyContinue
+Start-Process -FilePath (Join-Path $appRoot $exeName) -WorkingDirectory $appRoot
+} catch {
+  $msg = (Get-Date -Format o) + ' update failed: ' + $_.Exception.Message
+  try { Set-Content -LiteralPath $errLog -Value $msg -Encoding UTF8 -ErrorAction SilentlyContinue } catch {}
+  exit 3
+}
 `;
 }
 

@@ -61,7 +61,14 @@ test('download refuses asset hosts outside the GitHub allowlist', () => {
 test('apply writes a detached helper and quits the app', () => {
   const body = functionBody(main, 'applyUpdate');
   assert.match(body, /buildApplyScript/);
-  assert.match(body, /spawn\(/);
-  assert.match(body, /detached:\s*true/);
+  assert.match(body, /spawnPowerShellDetached\(\{\s*scriptPath\s*\}\)/);
+  assert.match(body, /child\.unref\(\)/);
   assert.match(body, /app\.quit\(/);
+});
+
+test('main never spawns powershell.exe directly with detached:true (exits 0 without running script)', () => {
+  assert.doesNotMatch(main, /spawn\('powershell\.exe'[\s\S]{0,200}?detached:\s*true/);
+  assert.match(main, /function spawnPowerShellDetached\(/);
+  assert.match(main, /buildDetachedPowerShellSpawn\(params\)/);
+  assert.match(main, /spawnPowerShellDetached\(\{\s*command:\s*cmd\s*\}\)/);
 });

@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn, execFileSync } = require('child_process');
 const { app, BrowserWindow, ipcMain, Menu, screen } = require('electron');
-const { shouldElevate, buildElevateCommand } = require('./main-helpers');
+const { shouldElevate, buildElevateCommand, buildDetachedPowerShellSpawn } = require('./main-helpers');
 const { Storage } = require('./src/storage');
 const { listProfiles, parseProfile, ensureUserLists, readGameFilter } = require('./src/profiles');
 const { WinwsManager, isAdmin } = require('./src/winws');
@@ -76,13 +76,23 @@ function isAdminSync() {
   }
 }
 
+function spawnPowerShellDetached(params, deps) {
+  const spawnImpl = (deps && deps.spawn) || spawn;
+  const spec = buildDetachedPowerShellSpawn(params);
+  return spawnImpl(spec.file, spec.args, spec.options);
+}
+
 const elevating = process.platform === 'win32' && shouldElevate(isAdminSync(), process.argv);
 if (elevating) {
   const childArgs = app.isPackaged ? ['--elevated'] : [__dirname, '--elevated'];
   const cmd = buildElevateCommand(process.execPath, childArgs);
   try {
     storage.log('info', 'Requesting administrator rights (UAC)', { command: cmd });
-    spawn('powershell.exe', ['-NoProfile', '-Command', cmd], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
+    const child = spawnPowerShellDetached({ command: cmd });
+    child.on('error', (err) => {
+      try { storage.log('error', 'Elevation helper spawn failed', { error: err && err.message ? err.message : String(err) }); } catch {}
+    });
+    child.unref();
   } catch (e) {
     storage.log('error', 'Failed to request administrator rights', { error: e.message });
   }
@@ -420,12 +430,14 @@ async function applyUpdate() {
     parentPid: process.pid,
   }), 'utf8');
   storage.log('info', 'Applying portable update', { version: updateInfo.version });
-  spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
-    windowsHide: true, detached: true, stdio: 'ignore',
-  }).unref();
+  const child = spawnPowerShellDetached({ scriptPath });
+  child.on('error', (err) => {
+    try { storage.log('error', 'Update helper spawn failed', { error: err && err.message ? err.message : String(err) }); } catch {}
+  });
+  child.unref();
   updateState = { ...updateState, phase: 'applying' };
   emit('update-progress', { ...updateState, message: 'Приложение перезапустится…' });
-  setTimeout(() => app.quit(), 500).unref();
+  setTimeout(() => app.quit(), 1000).unref();
   return { ok: true, restarting: true, version: updateInfo.version };
 }
 
