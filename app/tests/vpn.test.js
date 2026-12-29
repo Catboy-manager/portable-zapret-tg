@@ -140,8 +140,8 @@ function makeWatcher(initialSettings, detection, options = {}) {
   return { watcher, storage, calls, settings };
 }
 
-const AUTO = { activeProfile: 'general (ALT13).bat', lastGoodProfile: 'general (ALT13).bat', manualProfileLock: false, vpnPause: { mode: 'auto', pauseDelaySec: 2, resumeDelaySec: 3 } };
-const LONG_AUTO = { activeProfile: 'general (ALT13).bat', lastGoodProfile: 'general (ALT13).bat', manualProfileLock: false, vpnPause: { mode: 'auto', pauseDelaySec: 10, resumeDelaySec: 120 } };
+const AUTO = { activeProfile: 'general (ALT13).bat', lastGoodProfile: 'general (ALT13).bat', vpnPause: { mode: 'auto', pauseDelaySec: 2, resumeDelaySec: 3 } };
+const LONG_AUTO = { activeProfile: 'general (ALT13).bat', lastGoodProfile: 'general (ALT13).bat', vpnPause: { mode: 'auto', pauseDelaySec: 10, resumeDelaySec: 120 } };
 const VPN_PROCESS_TICK = JSON.stringify({
   adapters: [{ name: 'Ethernet', desc: 'Realtek', status: 'Up' }],
   processes: [{ name: 'koala-clash', session: 1 }, { name: 'explorer', session: 1 }],
@@ -171,22 +171,23 @@ test('watcher pauses after the configured delay and restores the profile when th
   assert.ok(storage.events.some((e) => e.message === 'VPN gone — bypass restored'));
 });
 
-test('watcher keeps a profile the user applied during the pause', async () => {
+test('watcher restarts bypass with the profile the user selected during the pause', async () => {
   let up = true;
   const { watcher, calls, settings } = makeWatcher(AUTO, () => (up ? VPN_UP : NO_VPN));
   await watcher.tick();
   await watcher.tick();
   assert.equal(watcher.pausedByUs, true);
 
-  // the user applies a different profile manually while the VPN is up
+  // the user picks a different strategy while the VPN is up: after the VPN goes
+  // away that chosen profile must actually be started (never left stopped).
   settings.activeProfile = 'general (EXP).bat';
   up = false;
   await watcher.tick();
   await watcher.tick();
   await watcher.tick();
   assert.equal(watcher.pausedByUs, false);
-  assert.deepEqual(calls.resumeBypass, [], 'no automatic re-apply over the user choice');
-  assert.ok(calls.monitorResume >= 1);
+  assert.deepEqual(calls.resumeBypass, ['general (EXP).bat']);
+  assert.equal(calls.monitorResume, 1);
 });
 
 test('mode off never pauses and resumes an existing pause immediately', async () => {
@@ -256,10 +257,94 @@ test('resumeNow releases the pause immediately', async () => {
   await watcher.tick();
   assert.equal(watcher.pausedByUs, true);
   const r = await watcher.resumeNow('manual');
-  assert.deepEqual(r, { ok: true, reason: 'manual' });
+  assert.deepEqual(r, { ok: true, profile: 'general (ALT13).bat', reason: 'manual' });
   assert.equal(watcher.pausedByUs, false);
   assert.equal(watcher.snapshot().waiting, false);
   assert.ok(storage.events.some((e) => e.type === 'vpn_resume' && e.reason === 'manual'));
+});
+
+test('resume() always starts settings.activeProfile even when prevProfile differs', async () => {
+  let up = true;
+  const { watcher, calls, settings } = makeWatcher(AUTO, () => (up ? VPN_UP : NO_VPN));
+  await watcher.tick();
+  await watcher.tick();
+  assert.equal(watcher.prevProfile, 'general (ALT13).bat');
+  settings.activeProfile = 'general (ALT4).bat';
+  up = false;
+  const r = await watcher.resume('test');
+  assert.deepEqual(r, { ok: true, profile: 'general (ALT4).bat', reason: 'test' });
+  assert.deepEqual(calls.resumeBypass, ['general (ALT4).bat']);
+});
+
+test('resumeNow("manual") starts the active profile even when not currently paused', async () => {
+  const { watcher, calls } = makeWatcher(AUTO, () => NO_VPN);
+  assert.equal(watcher.pausedByUs, false);
+  const r = await watcher.resumeNow('manual');
+  assert.deepEqual(r, { ok: true, profile: 'general (ALT13).bat', reason: 'manual' });
+  assert.deepEqual(calls.resumeBypass, ['general (ALT13).bat']);
+  assert.ok(calls.monitorResume >= 1);
+});
+
+test('a failed bypass restore after VPN disconnect is retried automatically on later ticks', async () => {
+  let up = true;
+  let failMode = 'result'; // 'result' -> { ok: false }, 'throw' -> throws, null -> { ok: true }
+  let busy = false;
+  const storage = storageSpy();
+  const resumeCalls = [];
+  const watcher = new VpnWatcher(storage, {
+    getSettings: () => ({ ...LONG_AUTO, activeProfile: 'general (CHOSEN).bat' }),
+    stopBypass: async () => ({ ok: true }),
+    resumeBypass: async (p) => {
+      resumeCalls.push(p);
+      if (failMode === 'result') return { ok: false, error: 'winws still exiting' };
+      if (failMode === 'throw') throw new Error('spawn failed');
+      return { ok: true };
+    },
+    monitorPause: () => {},
+    monitorResume: () => {},
+    isBusy: () => busy,
+  }, {
+    intervalMs: 10000,
+    run: async () => ({ stdout: up ? VPN_UP : NO_VPN, stderr: '' }),
+  });
+
+  await watcher.tick();
+  assert.equal(watcher.pausedByUs, true, 'adapter VPN pauses the bypass on the first tick at 10s interval');
+  assert.equal(watcher.adapterPause, true, 'adapter pause uses the 120s hysteresis window');
+
+  up = false;
+  for (let i = 0; i < 12; i++) await watcher.tick();
+  assert.equal(resumeCalls.length, 1, 'first restore attempt happened after the 120s resume window');
+  assert.equal(watcher.pausedByUs, false, 'pause state itself is cleared by resume()');
+  assert.equal(watcher.needsResume, true, 'failed restore marks needsResume so it is never forgotten');
+
+  // Still deep inside the 120s window and immediately after a failure: the next
+  // tick must retry anyway, but only once the bypass is not busy with a run.
+  busy = true;
+  await watcher.tick();
+  assert.equal(resumeCalls.length, 1, 'busy run defers retry');
+  busy = false;
+  failMode = 'throw';
+  await watcher.tick();
+  assert.equal(resumeCalls.length, 2, 'throwing resumeBypass is retried too');
+  assert.equal(watcher.needsResume, true);
+
+  failMode = null;
+  await watcher.tick();
+  assert.equal(resumeCalls.length, 3);
+  assert.equal(watcher.needsResume, false, 'successful restore clears needsResume');
+  assert.equal(watcher.pausedByUs, false);
+  assert.deepEqual(resumeCalls, ['general (CHOSEN).bat', 'general (CHOSEN).bat', 'general (CHOSEN).bat']);
+});
+
+test('resume() without a target profile returns ok:false and does not retry forever', async () => {
+  const { watcher } = makeWatcher({ ...AUTO, activeProfile: null, lastGoodProfile: null }, () => NO_VPN);
+  watcher.prevProfile = null;
+  watcher.pausedByUs = true;
+  const r = await watcher.resume('test');
+  assert.deepEqual(r, { ok: false, profile: null, reason: 'test' });
+  assert.equal(watcher.pausedByUs, false);
+  assert.equal(watcher.needsResume, false);
 });
 
 test('snapshot reports state for the UI pill', async () => {

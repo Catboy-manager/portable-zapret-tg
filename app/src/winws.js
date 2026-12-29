@@ -44,6 +44,7 @@ class WinwsManager {
     this.isAdmin = deps.isAdmin || isAdmin;
     this.spawn = deps.spawn || spawn;
     this.existsSync = deps.existsSync || fs.existsSync;
+    this.exec = deps.exec || exec;
   }
 
   async status() {
@@ -104,13 +105,17 @@ class WinwsManager {
         child.on('exit', (code, sig) => {
           exitCode = code;
           this.storage.log('info', 'winws exited', { code, sig, profile });
-          if (this.proc === child) { this.proc = null; this.mode = 'stopped'; }
+          if (this.proc === child) { this.proc = null; this.mode = 'stopped'; this.currentProfile = null; }
         });
         (async () => {
           const deadline = Date.now() + 1500;
           while (!resolved && Date.now() < deadline) {
             await sleep(Math.min(100, Math.max(1, deadline - Date.now())));
             if (resolved) return;
+            if (exitCode !== null) {
+              done(false, 'winws завершился сразу после запуска. Возможно, порт/WinDivert занят или неверны параметры стратегии. Проверьте логи.', { exitCode, stderrTail });
+              return;
+            }
             const up = await this.isWinwsRunning();
             if (up) {
               this.storage.log('info', 'winws started (user mode)', { profile });
@@ -135,9 +140,29 @@ class WinwsManager {
         this.proc.kill();
       }
     } catch {}
-    // ensure no stray instances of either engine
-    await exec('taskkill.exe', ['/IM', 'winws2.exe', '/IM', 'winws.exe', '/F']);
+    // taskkill is asynchronous on Windows: without waiting for real process
+    // exit, the next startUser can see the dying process, spawn a second winws
+    // while WinDivert is still locked, and falsely report "started".
+    await this.exec('taskkill.exe', ['/IM', 'winws2.exe', '/IM', 'winws.exe', '/T', '/F']);
+    let remainingMs = 5000;
+    while (remainingMs > 0 && await this.isWinwsRunning()) {
+      const step = Math.min(120, remainingMs);
+      await sleep(step);
+      remainingMs -= step;
+    }
+    if (await this.isWinwsRunning()) {
+      await this.exec('taskkill.exe', ['/IM', 'winws2.exe', '/IM', 'winws.exe', '/T', '/F']);
+      let retryMs = 3000;
+      while (retryMs > 0 && await this.isWinwsRunning()) {
+        const step = Math.min(120, retryMs);
+        await sleep(step);
+        retryMs -= step;
+      }
+    }
+    // Give the kernel a moment to release WinDivert handles after process exit.
+    await sleep(250);
     this.proc = null;
+    this.currentProfile = null;
     this.mode = 'stopped';
     this.storage.log('info', 'winws stopped (user mode)');
     return { ok: true };

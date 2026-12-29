@@ -4,8 +4,8 @@
 //! traffic of TUN-mode VPN clients (WireGuard, Clash/mihomo, sing-box, ...),
 //! which breaks those tunnels. While a configured VPN adapter or process is
 //! active, the bypass is stopped and the monitor paused; once the VPN has been
-//! gone for a while, the previous profile is applied back. A profile the user
-//! applied manually during the pause is never overridden.
+//! gone for a while, the configured active profile is started back (and retried
+//! on later ticks if the start fails).
 
 const { spawn } = require('child_process');
 
@@ -141,6 +141,7 @@ class VpnWatcher {
     this.hitStreak = 0;
     this.missStreak = 0;
     this.pausedByUs = false;
+    this.needsResume = false;
     this.prevProfile = null;
     this.pauseMatches = [];
     this.adapterPause = false;
@@ -184,6 +185,7 @@ class VpnWatcher {
       checkedAt: this.last.checkedAt,
       error: this.last.error,
       pausedByUs: this.pausedByUs,
+      needsResume: this.needsResume,
       prevProfile: this.prevProfile,
     };
   }
@@ -206,7 +208,7 @@ class VpnWatcher {
       if (cfg.mode === 'off') {
         this.hitStreak = 0;
         this.missStreak = 0;
-        if (this.pausedByUs) await this.resume('vpn pause disabled');
+        if (this.pausedByUs || this.needsResume) await this.resume('vpn pause disabled');
         this.last = { ...this.last, active: false, matches: [], checkedAt: new Date().toISOString() };
         return { action: 'watching-off' };
       }
@@ -251,7 +253,8 @@ class VpnWatcher {
         if (!this.pausedByUs && this.hitStreak * this.intervalMs >= cfg.pauseDelaySec * 1000) {
           await this.pause(detection);
         }
-      } else if (this.pausedByUs && this.missStreak * this.intervalMs >= this.resumeWindowMs(cfg)) {
+      } else if ((this.pausedByUs && this.missStreak * this.intervalMs >= this.resumeWindowMs(cfg))
+        || (this.needsResume && !detection.active)) {
         await this.resume('vpn gone');
       }
       return { action: this.pausedByUs ? 'paused' : 'watching' };
@@ -263,6 +266,7 @@ class VpnWatcher {
   async pause(detection) {
     const settings = (this.hooks.getSettings ? this.hooks.getSettings() : {}) || {};
     this.pausedByUs = true;
+    this.needsResume = false;
     this.missStreak = 0;
     this.prevProfile = settings.activeProfile || settings.lastGoodProfile || null;
     this.pauseMatches = Array.isArray(detection.matches) ? detection.matches.slice() : [];
@@ -283,35 +287,60 @@ class VpnWatcher {
   /// the UI after the client has been closed but the configured delay is still
   /// ticking (or when the detector disagrees with the user).
   async resumeNow(reason = 'manual') {
-    if (!this.pausedByUs) return { ok: false, reason: 'not-paused' };
-    await this.resume(reason);
-    return { ok: true, reason };
+    if (this.pausedByUs) return await this.resume(reason);
+    if (reason !== 'manual') return { ok: false, reason: 'not-paused' };
+    const settings = (this.hooks.getSettings ? this.hooks.getSettings() : {}) || {};
+    const target = settings.activeProfile || settings.lastGoodProfile || null;
+    try { if (this.hooks.monitorResume) this.hooks.monitorResume(); } catch {}
+    if (!target) return { ok: false, profile: null, reason };
+    let r = null;
+    try {
+      r = await this.hooks.resumeBypass(target);
+    } catch (e) {
+      r = { ok: false, error: e.message };
+    }
+    const ok = !!(r && r.ok);
+    this.needsResume = !ok;
+    if (ok) this.storage.log('info', 'Bypass started manually after VPN pause release', { profile: target, ok: true });
+    else this.storage.log('warn', 'VPN gone — failed to restore bypass', { profile: target, error: r && r.error });
+    this.storage.appendEvent({ type: 'vpn_resume', reason, profile: target, ok });
+    return { ok, profile: target, reason };
   }
 
   async resume(reason) {
     const settings = (this.hooks.getSettings ? this.hooks.getSettings() : {}) || {};
+    const wanted = this.prevProfile;
     this.pausedByUs = false;
     this.hitStreak = 0;
     this.missStreak = 0;
     this.pauseMatches = [];
     this.adapterPause = false;
-    try { if (this.hooks.monitorResume) this.hooks.monitorResume(); } catch {}
-    const wanted = this.prevProfile;
     this.prevProfile = null;
-    if (wanted && settings.activeProfile && settings.activeProfile !== wanted) {
-      this.storage.log('info', 'VPN gone — keeping the profile chosen during the pause', {
-        pausedProfile: wanted,
-        activeProfile: settings.activeProfile,
-      });
-    } else if (wanted) {
-      try {
-        const r = await this.hooks.resumeBypass(wanted);
-        this.storage.log('info', 'VPN gone — bypass restored', { profile: wanted, ok: !!(r && r.ok) });
-      } catch (e) {
-        this.storage.log('warn', 'VPN gone — failed to restore bypass', { profile: wanted, error: e.message });
-      }
+    try { if (this.hooks.monitorResume) this.hooks.monitorResume(); } catch {}
+    const target = settings.activeProfile || wanted || settings.lastGoodProfile || null;
+    if (!target) {
+      this.needsResume = false;
+      this.storage.appendEvent({ type: 'vpn_resume', reason, profile: null, ok: false });
+      return { ok: false, profile: null, reason };
     }
-    this.storage.appendEvent({ type: 'vpn_resume', reason, profile: wanted });
+    let r = null;
+    try {
+      r = await this.hooks.resumeBypass(target);
+    } catch (e) {
+      r = { ok: false, error: e.message };
+    }
+    const ok = !!(r && r.ok);
+    this.needsResume = !ok;
+    if (ok) {
+      this.storage.log('info', 'VPN gone — bypass restored', { profile: target, ok: true });
+    } else {
+      this.storage.log('warn', 'VPN gone — failed to restore bypass', {
+        profile: target,
+        error: r && r.error ? r.error : 'apply failed',
+      });
+    }
+    this.storage.appendEvent({ type: 'vpn_resume', reason, profile: target, ok });
+    return { ok, profile: target, reason };
   }
 }
 

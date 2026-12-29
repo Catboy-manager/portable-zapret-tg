@@ -114,7 +114,6 @@
 
     const check = checkSummary(last);
     const extras = [];
-    if (settings.manualProfileLock) extras.push(`ручной lock: ${settings.manualProfile || profile}`);
     if (status.monitor && !status.monitor.running) extras.push('мониторинг выключен');
     return {
       state: check.state,

@@ -31,7 +31,7 @@ function harness(probeForProfile = () => check([])) {
     voice: { isActive: () => false },
     storage: { recordDiagnostics: () => {}, appendEvent: () => {}, log: (level, message) => logs.push({ level, message }) },
     emit: (channel, payload) => emitted.push({ channel, payload }),
-    finish: async (p) => { finishes.push(p); },
+    finish: async (p) => { finishes.push(p); return { restoredProfile: 'user-fixed.bat', restoreOk: true }; },
     token: createRunToken(),
   };
   return { ctx, logs, emitted, finishes, probeCalls, applyCalls };
@@ -43,7 +43,10 @@ test('runFullSelection retries once and warns when every critical target is bloc
   assert.equal(r.attempts, 2);
   assert.equal(r.criticalBlocked, true);
   assert.deepEqual(r.blockedTargets, CRITICAL);
-  assert.deepEqual(h.finishes, []);
+  assert.equal(r.ok, false);
+  assert.equal(r.winnerApplied, false);
+  assert.deepEqual(h.finishes, [null], 'finish runs once after the retry loop, with null winner');
+  assert.equal(r.restoredProfile, 'user-fixed.bat');
   const exact = 'все таргеты провалены, провайдер заблокировал все методы обхода';
   assert.ok(h.logs.some(x => x.message === exact));
   assert.ok(h.emitted.some(x => x.channel === 'status' && x.payload.message === exact));
@@ -56,7 +59,11 @@ test('runFullSelection does not retry when one profile passes all critical targe
   assert.equal(r.attempts, 1);
   assert.equal(r.criticalBlocked, false);
   assert.equal(r.winner, PROFILES[0]);
+  assert.equal(r.ok, true);
+  assert.equal(r.winnerApplied, false);
   assert.deepEqual(h.finishes, [PROFILES[0]]);
+  assert.equal(h.applyCalls.length, PROFILES.length, 'only transient test applies happened');
+  assert.ok(h.applyCalls.every(c => c.opts.transient === true));
 });
 
 test('runFullSelection still picks the best profile when some critical targets remain blocked', async () => {
@@ -146,5 +153,33 @@ test('runAllProfiles aborts when voice starts during the run', async () => {
   assert.equal(result.aborted, true);
   assert.equal(result.reason, 'voice-started');
   assert.equal(result.winner, null);
+  assert.equal(result.winnerApplied, false);
+  assert.equal(h.finishes.length, 1, 'runAllProfiles runs finish once so main can restore the user profile');
+  assert.deepEqual(h.finishes, [null]);
+});
+
+test('runFullSelection restores once after abort and never retries a cancelled run', async () => {
+  const token = createRunToken();
+  const h = harness(() => check(CRITICAL));
+  const r = await runFullSelection({
+    ...h.ctx,
+    token,
+    apply: async (p, opts) => { h.applyCalls.push({ p, opts }); token.cancel(); return { ok: true }; },
+  });
+  assert.equal(r.aborted, true);
+  assert.equal(r.attempts, 1);
+  assert.equal(r.ok, false);
+  assert.equal(r.winnerApplied, false);
+  assert.deepEqual(h.finishes, [null]);
+  assert.equal(h.applyCalls.length, 1, 'no second attempt after cancellation');
+  assert.equal(r.restoredProfile, 'user-fixed.bat');
+});
+
+test('runFullSelection with voice already active does not touch winws or call finish', async () => {
+  const h = harness(() => check(CRITICAL));
+  const r = await runFullSelection({ ...h.ctx, voice: { isActive: () => true } });
+  assert.equal(r.reason, 'voice-active');
+  assert.equal(r.ok, false);
+  assert.equal(h.applyCalls.length, 0);
   assert.equal(h.finishes.length, 0);
 });

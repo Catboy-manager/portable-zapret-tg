@@ -34,7 +34,7 @@ class Storage {
   getDefaultSettings() {
     return {
       autoSelect: true,
-      autoSwitchEnabled: true,
+      autoSwitchEnabled: false,
       autoUpdate: true,
       autoUpdateCheckSec: 1800,
       autoFlowsealSync: true,
@@ -62,18 +62,30 @@ class Storage {
     };
   }
 
-  loadSettings() {
+  normalizeSettings(raw) {
     const d = this.getDefaultSettings();
-    const s = this.readJson(this.settingsFile, {});
+    const s = raw && typeof raw === 'object' ? raw : {};
     return {
       ...d,
       ...s,
+      // Profiles never switch on their own and manual locks are retired.
+      autoSwitchEnabled: false,
+      manualProfileLock: false,
+      manualProfile: null,
       tgProxy: { ...d.tgProxy, ...(s.tgProxy || {}) },
       vpnPause: { ...d.vpnPause, ...(s.vpnPause || {}) },
       healthTargets: normalizeHealthTargets(s.healthTargets === undefined ? d.healthTargets : s.healthTargets),
     };
   }
-  saveSettings(settings) { this.writeJson(this.settingsFile, settings); }
+
+  loadSettings() {
+    return this.normalizeSettings(this.readJson(this.settingsFile, {}));
+  }
+  saveSettings(settings) {
+    const normalized = this.normalizeSettings(settings);
+    this.writeJson(this.settingsFile, normalized);
+    return normalized;
+  }
 
   loadState() { return this.readJson(this.stateFile, { running: false }); }
   saveState(state) { this.writeJson(this.stateFile, state); }

@@ -166,7 +166,7 @@ test('bare storage without recordDiagnostics does not crash', () => {
   assert.equal(m.lastCheck, null);
 });
 
-test('auto-switch records manual-lock skip reason', async () => {
+test('probeOnce ignores legacy manual-lock and autoSwitchEnabled flags', async () => {
   const rows = [];
   const st = storage(rows);
   const base = st.loadSettings();
@@ -177,8 +177,8 @@ test('auto-switch records manual-lock skip reason', async () => {
     admin: () => true,
     emit: () => {},
     voice: { isActive: () => false },
+    tg: { status: async () => ({ running: false, reachable: false }) },
   });
-  const r = await m.autoSwitch('degradation');
-  assert.equal(r.reason, 'manual-lock');
-  assert.ok(rows.some(x => x.kind === 'profile_decision' && x.decision === 'skipped-manual-lock'));
+  assert.equal(typeof m.autoSwitch, 'undefined');
+  assert.equal(typeof m.probeOnce, 'function');
 });

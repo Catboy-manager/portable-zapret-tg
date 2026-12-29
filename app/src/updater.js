@@ -1,6 +1,9 @@
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
 
 const PRESERVED = ['config', 'history', 'logs', 'RUN_AS_ADMIN.txt'];
 const ASSET_PATTERN = /ZapretTG-(\d+\.\d+\.\d+)-win-x64\.zip/i;
@@ -113,6 +116,48 @@ function psQuote(value) {
   return `'${String(value).replace(/'/g, "''")}'`;
 }
 
+// Electron's patched fs treats paths ending in `.asar` as virtual directories and
+// keeps archive handles open until exit, so fs.rmSync on a staging tree fails with
+// ENOTEMPTY and locks app.asar. Deletion must run in a native PowerShell process.
+function removeDirNative(dirPath, deps) {
+  const d = deps || {};
+  if (!dirPath || typeof dirPath !== 'string') throw new Error('unsafe directory path: path required');
+  const resolved = path.resolve(dirPath);
+  if (resolved.toLowerCase() === path.parse(resolved).root.toLowerCase()) {
+    throw new Error(`refusing to remove filesystem root: ${dirPath}`);
+  }
+  const execImpl = d.execFileSync || execFileSync;
+  const q = psQuote(resolved);
+  const script = `if (Test-Path -LiteralPath ${q}) { Remove-Item -LiteralPath ${q} -Recurse -Force -ErrorAction Stop }`;
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  execImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+    encoding: 'utf8', windowsHide: true, timeout: 120000,
+  });
+}
+
+let stagingCounter = 0;
+
+// Extract each download into a brand-new staging folder. A stale staging folder
+// still locked by an older running instance is cleaned best-effort and never blocks.
+function createStagingDir(updatesDir, version, deps) {
+  const d = deps || {};
+  const fsImpl = d.fs || fs;
+  const removeImpl = d.removeDirNative || removeDirNative;
+  fsImpl.mkdirSync(updatesDir, { recursive: true });
+  stagingCounter += 1;
+  const verTag = String(version || 'latest').replace(/[^0-9A-Za-z._-]/g, '_');
+  const name = `staging-${verTag}-${Date.now()}-${stagingCounter}`;
+  const target = path.join(updatesDir, name);
+  try {
+    for (const entry of fsImpl.readdirSync(updatesDir)) {
+      if (!/^staging($|-)/i.test(entry) || entry === name) continue;
+      try { removeImpl(path.join(updatesDir, entry)); } catch {}
+    }
+  } catch {}
+  fsImpl.mkdirSync(target, { recursive: true });
+  return target;
+}
+
 function buildApplyScript({ appRoot, stagingDir, exeName = 'ZapretTG.exe', parentPid }) {
   if (!appRoot || !stagingDir) throw new Error('appRoot and stagingDir are required');
   const pid = Number(parentPid) || 0;
@@ -125,7 +170,7 @@ $staging = ${psQuote(stagingDir)}
 $exeName = ${psQuote(exeName)}
 $parentId = ${pid}
 $preserve = @('config', 'history', 'logs', 'RUN_AS_ADMIN.txt')
-$backup = Join-Path $staging '.local-state'
+$backup = Join-Path (Split-Path -Parent $staging) ('local-state-backup-' + $PID)
 $deadline = (Get-Date).AddMinutes(2)
 
 while (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) {
@@ -174,6 +219,7 @@ foreach ($name in $preserve) {
 
 Start-Process -FilePath (Join-Path $appRoot $exeName) -WorkingDirectory $appRoot
 Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
 `;
 }
 
@@ -184,6 +230,8 @@ module.exports = {
   shouldAutoUpdate,
   verifySha256,
   planUpdate,
+  removeDirNative,
+  createStagingDir,
   buildApplyScript,
   PRESERVED,
 };

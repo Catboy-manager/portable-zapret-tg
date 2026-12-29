@@ -14,8 +14,6 @@ contextBridge.exposeInMainWorld('api', {
   stopTg: () => ipcRenderer.invoke('stopTg'),
   probeNow: () => ipcRenderer.invoke('probeNow'),
   probeVoiceNow: () => ipcRenderer.invoke('probeVoiceNow'),
-  autoSwitchNow: () => ipcRenderer.invoke('autoSwitchNow'),
-  setManualLock: (enabled) => ipcRenderer.invoke('setManualLock', enabled),
   getDiagnostics: (n) => ipcRenderer.invoke('getDiagnostics', n),
   trackUi: (meta) => ipcRenderer.invoke('trackUi', meta),
   exportDiagnostics: () => ipcRenderer.invoke('exportDiagnostics'),

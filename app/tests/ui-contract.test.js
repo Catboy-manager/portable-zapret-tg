@@ -53,14 +53,31 @@ test('run progress does not refetch the whole status for every profile', () => {
   assert.doesNotMatch(block[1], /\brefresh\(\)/);
 });
 
-test('full-run banner distinguishes a locked winner from an applied one', () => {
-  assert.match(js, /winnerApplied/);
-  assert.match(js, /Ручной lock/);
+test('only Active run exists; auto-switch, manual lock and degradation toggle are fully removed', () => {
+  assert.match(html, /id="btnRunAll"[^>]*>Активный подбор</);
+  assert.ok(html.includes('id="matrixRecommendation"'), 'missing #matrixRecommendation');
+  for (const id of ['btnAutoSwitch', 'btnManualLock', 'btnClearLock', 'lockBanner', 'manualLockInfo', 'chkAutoSwitch']) {
+    assert.ok(!html.includes(`id="${id}"`), `html still has #${id}`);
+    assert.ok(!js.includes(id), `renderer.js still references ${id}`);
+  }
+  assert.doesNotMatch(js, /manualProfileLock|winnerApplied|Ручной lock|autoSwitchNow|setManualLock/);
+  assert.doesNotMatch(html, /Автопереключение при деградации|Авто-подбор|Ручной lock/);
+  // Referenced without optional chaining in gatherSettingsPatch and renderStatus:
+  assert.ok(html.includes('id="monFail"'), 'monFail input must stay in the DOM');
+  assert.ok(html.includes('id="monCooldown"'), 'monCooldown input must stay in the DOM');
+  assert.ok(html.includes('id="chkAutoSelect"'), 'chkAutoSelect (apply saved profile at startup) stays');
 });
 
-test('help text makes manual lock authoritative', () => {
-  assert.match(html, /При активном ручном lock/);
-  assert.match(html, /полный прогон[\s\S]{0,220}не применяет/i);
+test('help, banners, onboarding and summary describe fixed-profile concept only', () => {
+  const helpStart = html.indexOf('id="helpPanel"');
+  const helpBlock = html.slice(helpStart, html.indexOf('</dl>', helpStart));
+  assert.doesNotMatch(helpBlock, /Авто-подбор|Ручной lock|автопереключ|авто-переключение|Проверить все профили|победитель применяется|исключены из авто-подбора/i);
+  assert.match(html, /Голос активен — прогон «Активного подбора» отложен, ручной выбор и применение профиля доступны/i);
+  assert.doesNotMatch(html, /автоматическое переключение профиля отложено/i);
+  assert.ok(html.includes('не входит в рекомендации, доступен для ручного выбора'), 'matrixSummary explains manual choice of invalid profiles');
+  assert.doesNotMatch(html, /исключён из авто-подбора|исключены из авто-подбора/);
+  const onboardingBlock = html.slice(html.indexOf('id="onboardingCard"'), html.indexOf('id="onboardingCard"') + 2000);
+  assert.match(onboardingBlock, /Активный подбор/);
 });
 
 test('click telemetry includes the resulting banner kind', () => {
@@ -82,17 +99,27 @@ test('matrix styles distinguish ok, fail and untested cells', () => {
   assert.match(css, /\.run-progress/);
 });
 
-test('hover help explains matrix-driven passive ranking', () => {
-  for (const text of [
-    'из таблицы «Профили и результаты тестов»',
-    'критические цели',
-    'свежесть',
-  ]) {
-    assert.ok(html.includes(text), `missing help text: ${text}`);
-  }
+test('matrix rows show recommendation badges and a per-row Выбрать button wired by delegation', () => {
+  assert.match(js, /MatrixView\.buildRecommendations/);
+  assert.match(js, /data-apply-profile=/);
+  assert.match(js, /Рекомендуется/);
+  assert.match(js, /Рабочий/);
+  assert.match(js, /Выбрать/);
+  assert.match(js, /colspan="\$\{targets\.length \+ 3\}"/);
+  assert.match(js, /\$\('matrixHead'\)/);
+  const matrixBlock = js.slice(js.indexOf('function renderMatrix('), js.indexOf('function setRunProgress('));
+  assert.match(matrixBlock, /<th>Профиль<\/th>/);
+  assert.match(matrixBlock, /Оценка/);
+  assert.match(matrixBlock, /Действие/);
+  assert.match(matrixBlock, /matrixRecommendation/);
+  assert.doesNotMatch(matrixBlock, /исключён из авто-подбора/);
+
+  assert.match(js, /\$\('matrixBody'\)\.addEventListener\('click'/);
+  assert.match(js, /closest\('button\[data-apply-profile\]'\)/);
+  assert.match(js, /applyChosenProfile\(/);
 });
 
-test('hover help explains workflow, buttons and run caveats', () => {
+test('hover help explains workflow, buttons and run caveats without auto-switching', () => {
   for (const id of ['btnHelp', 'helpPanel']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
   }
@@ -100,9 +127,9 @@ test('hover help explains workflow, buttons and run caveats', () => {
   assert.match(html, /role="tooltip"/);
   for (const text of [
     'Порядок работы',
-    'Проверить все профили',
+    'Активный подбор',
     'голос Discord',
-    'победитель применяется только в конце',
+    'критические цели',
   ]) {
     assert.ok(html.includes(text), `missing help text: ${text}`);
   }
@@ -117,11 +144,12 @@ test('blocked-target warnings are shown as errors', () => {
   assert.ok(html.includes('id="blockedBanner"'), 'missing #blockedBanner');
 });
 
-test('invalid profiles are surfaced in status and matrix', () => {
+test('invalid profiles are surfaced in status and matrix as manually selectable', () => {
   assert.match(js, /invalidProfiles/);
   assert.match(js, /matrix-invalid/);
   assert.match(js, /blockedBanner/);
-  assert.match(js, /исключены из авто-подбора/);
+  assert.match(js, /не входит в рекомендации, доступен для ручного выбора/);
+  assert.doesNotMatch(js, /исключены из авто-подбора|исключён из авто-подбора/);
 });
 
 test('overall status strip summarises critical targets in one place', () => {
@@ -194,4 +222,51 @@ test('hover help explains the updater safety guarantees', () => {
   ]) {
     assert.ok(html.includes(text), `missing help text: ${text}`);
   }
+});
+
+test('btnApply reads profileSelect before saving settings and resets dirty selection flag', () => {
+  assert.match(js, /let profileSelectDirty = false/);
+  assert.match(js, /profileSelectDirty\s*=\s*true/);
+  assert.match(js, /profileSelectDirty\s*&&\s*currentSel/);
+  const start = js.indexOf("$('btnApply').onclick");
+  assert.ok(start >= 0, 'btnApply handler missing');
+  const block = js.slice(start, start + 800);
+  const valAt = block.indexOf("const profile = $('profileSelect').value");
+  const dirtyAt = block.indexOf('profileSelectDirty = false');
+  const saveAt = block.indexOf('await saveAndRefresh()');
+  const applyAt = block.indexOf('await window.api.applyProfile(profile)');
+  assert.ok(valAt >= 0 && dirtyAt > valAt && saveAt > dirtyAt && applyAt > saveAt,
+    'btnApply must read value, clear dirty flag, save settings, then apply that profile');
+
+  const installStart = js.indexOf("$('btnInstallService').onclick");
+  const installBlock = js.slice(installStart, installStart + 700);
+  const ipVal = installBlock.indexOf("const profile = $('profileSelect').value");
+  const ipSave = installBlock.indexOf('saveSettings(');
+  const ipStart = installBlock.indexOf('startService(profile)');
+  assert.ok(ipVal >= 0 && ipSave > ipVal && ipStart > ipSave, 'btnInstallService must read profile before saveSettings/renderStatus');
+});
+
+test('Active run banner reports recommendation and restored profile without auto-applying winner', () => {
+  const start = js.indexOf("const btnRunAll = $('btnRunAll');");
+  const block = js.slice(start, js.indexOf('const btnCancelRunAll', start));
+  assert.doesNotMatch(block, /winnerApplied|lockBlocked|Ручной lock/);
+  assert.match(block, /voice-active/);
+  assert.match(block, /ручной выбор профиля доступен/);
+  assert.match(block, /criticalBlocked/);
+  assert.match(block, /провайдер заблокировал все методы обхода/);
+  assert.match(block, /aborted/);
+  assert.match(block, /Рекомендуется/);
+  assert.match(block, /Ваш профиль/);
+});
+
+test('vpnSegment toggles real mode with saveAndRefresh; btnResumeVpn shows when paused or pausedByUs', () => {
+  const domAt = js.indexOf('DOMContentLoaded');
+  const vpnSegAt = js.indexOf("document.querySelectorAll('#vpnSegment .seg')", domAt);
+  assert.ok(vpnSegAt > 0, 'vpnSegment click wiring missing inside DOMContentLoaded');
+  const vpnSegBlock = js.slice(vpnSegAt, vpnSegAt + 700);
+  assert.match(vpnSegBlock, /addEventListener\('click'/);
+  assert.match(vpnSegBlock, /classList\.toggle\('active'/);
+  assert.match(vpnSegBlock, /await saveAndRefresh\(\)/);
+  assert.match(vpnSegBlock, /resumeVpnBypass\(\)/);
+  assert.match(js, /vpn\.state === 'paused'\s*\|\|\s*vpn\.pausedByUs/);
 });

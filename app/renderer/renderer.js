@@ -5,6 +5,7 @@ let pendingSettingsTimer = null;
 let diagFilter = 'all';
 let matrixFilter = 'all';
 let matrixSort = 'best';
+let profileSelectDirty = false;
 let lastBannerKind = 'info';
 let pendingClickMeta = null;
 let runActive = false;
@@ -53,7 +54,7 @@ function gatherSettingsPatch() {
     failThreshold: Number($('monFail').value) || 3,
     candidateCount: Number($('monCand')?.value) || 3,
     cooldownSec: Number($('monCooldown').value) || 600,
-    autoSwitchEnabled: $('chkAutoSwitch').checked,
+    autoSwitchEnabled: false,
     autoSelect: $('chkAutoSelect').checked,
     tgAutoStart: $('chkTgAuto').checked,
     telemetryEnabled: $('chkTelemetry') ? $('chkTelemetry').checked : true,
@@ -198,22 +199,60 @@ function renderMatrix(s) {
   const matrix = s && s.profileMatrix;
   const targets = (matrix && matrix.targets) || [];
   const profiles = (matrix && matrix.profiles) || [];
-  const active = s && s.settings && s.settings.activeProfile;
-  const invalid = new Set(Array.isArray(s && s.invalidProfiles) ? s.invalidProfiles : []);
-  head.innerHTML = '<th>Профиль</th>' + targets.map(t => `<th title="${esc(t)}">${esc(t)}</th>`).join('');
-  const visible = window.MatrixView
-    ? window.MatrixView.filterAndSort(profiles, { filter: matrixFilter, sort: matrixSort, invalid: [...invalid] })
+  const active = (s && s.settings && s.settings.activeProfile) || null;
+  const invalidList = Array.isArray(s && s.invalidProfiles) ? s.invalidProfiles : [];
+  const hasMV = typeof window.MatrixView !== 'undefined';
+
+  head.innerHTML = '<th>Профиль</th>' + targets.map(t => `<th title="${esc(t)}">${esc(t)}</th>`).join('') + '<th>Оценка</th><th>Действие</th>';
+
+  const rec = hasMV && typeof window.MatrixView.buildRecommendations === 'function'
+    ? window.MatrixView.buildRecommendations(profiles, { activeProfile: active, invalid: invalidList, recommendedCount: 3, targets })
+    : { recommendedName: null, recommended: [], working: [], byName: {} };
+
+  const recLine = $('matrixRecommendation');
+  if (recLine) {
+    if (rec.recommendedName) {
+      const also = rec.recommended.filter(n => n !== rec.recommendedName);
+      recLine.textContent = `Рекомендуется: ${rec.recommendedName}${also.length ? ` (также: ${also.join(', ')})` : ''}. ` +
+        `Рабочие профили тоже подходят. Активный сейчас профиль: ${active || 'не выбран'} — подбор его не меняет.`;
+      recLine.classList.remove('muted');
+    } else {
+      recLine.textContent = 'Рекомендуется: пока нет подходящих по результатам тестов — вы можете выбрать и применить любой профиль вручную.';
+      recLine.classList.add('muted');
+    }
+  }
+
+  const visible = hasMV
+    ? window.MatrixView.filterAndSort(profiles, { filter: matrixFilter, sort: matrixSort, invalid: invalidList })
     : profiles;
   if (!visible.length) {
     const reason = profiles.length ? 'Нет профилей для выбранного фильтра' : 'Нет данных';
-    body.innerHTML = `<tr><td class="diag-empty" colspan="${targets.length + 1}">${reason}</td></tr>`;
+    body.innerHTML = `<tr><td class="diag-empty" colspan="${targets.length + 3}">${esc(reason)}</td></tr>`;
   } else {
     body.innerHTML = visible.map(p => {
-      const mark = p.name === active ? ' ★' : '';
-      const bad = invalid.has(p.name);
-      const invalidMark = bad ? ' <span class="matrix-invalid" title="Ошибка запуска: профиль исключён из авто-подбора">⚠ невалиден</span>' : '';
+      const info = (rec.byName && rec.byName[p.name]) || { label: '', active: p.name === active, invalid: invalidList.includes(p.name), note: '' };
+      const isActive = p.name === active || !!info.active;
+      const bad = !!info.invalid || invalidList.includes(p.name);
+      const mark = isActive ? ' <span class="matrix-active" title="Активный профиль">★</span>' : '';
+      const invalidMark = bad
+        ? ' <span class="matrix-invalid" title="Ошибка запуска: не входит в рекомендации, доступен для ручного выбора">⚠ невалиден</span>'
+        : '';
+      let badgeHtml;
+      if (info.label === 'Рекомендуется') {
+        badgeHtml = `<span class="matrix-badge rec" title="${esc(info.note)}">Рекомендуется</span>`;
+      } else if (info.label === 'Рабочий') {
+        badgeHtml = `<span class="matrix-badge working" title="${esc(info.note)}">Рабочий</span>`;
+      } else if (bad) {
+        badgeHtml = `<span class="matrix-badge muted" title="${esc(info.note)}">Ручной выбор</span>`;
+      } else {
+        const st = hasMV ? window.MatrixView.stats(p) : null;
+        const fallback = p.tested === false ? 'Не проверен' : (st && st.tested ? `${st.ok}/${st.ok + st.fail} OK` : '—');
+        badgeHtml = `<span class="matrix-badge muted" title="${esc(info.note || '')}">${esc(fallback)}</span>`;
+      }
       const cells = targets.map(t => `<td>${renderMatrixCell(p.cells && p.cells[t])}</td>`).join('');
-      return `<tr${bad ? ' class="matrix-row-invalid"' : ''}><td class="matrix-profile">${esc(p.name || '—')}${mark}${invalidMark}</td>${cells}</tr>`;
+      const rowCls = [isActive ? 'matrix-row-active' : '', bad ? 'matrix-row-invalid' : ''].filter(Boolean).join(' ');
+      const chooseBtn = `<button type="button" class="btn small" data-apply-profile="${esc(p.name)}" title="Применить этот профиль сейчас">Выбрать</button>`;
+      return `<tr${rowCls ? ` class="${rowCls}"` : ''}><td class="matrix-profile" title="${esc(info.note || p.name)}">${esc(p.name || '—')}${mark}${invalidMark}</td>${cells}<td class="matrix-score">${badgeHtml}</td><td class="matrix-action">${chooseBtn}</td></tr>`;
     }).join('');
   }
   const shown = $('matrixShown'); if (shown) shown.textContent = visible.length;
@@ -304,7 +343,7 @@ function renderStatus(s) {
   if (blockedBanner) {
     blockedBanner.classList.toggle('hidden', invalidProfiles.length === 0);
     blockedBanner.textContent = invalidProfiles.length
-      ? `Профили с ошибкой запуска исключены из авто-подбора: ${invalidProfiles.join(', ')}. Их можно применить вручную.`
+      ? `Профили с ошибкой запуска: ${invalidProfiles.join(', ')}. Каждый такой профиль не входит в рекомендации, доступен для ручного выбора (⚠ в таблице).`
       : '';
   }
 
@@ -316,7 +355,7 @@ function renderStatus(s) {
     opt.value = p; opt.textContent = p;
     sel.appendChild(opt);
   }
-  const target = s.settings.activeProfile || currentSel || s.settings.lastGoodProfile;
+  const target = (profileSelectDirty && currentSel) ? currentSel : (s.settings.activeProfile || currentSel || s.settings.lastGoodProfile);
   if (target && [...sel.options].some(o => o.value === target)) sel.value = target;
 
   const winws = s.winws || {};
@@ -361,11 +400,7 @@ function renderStatus(s) {
     vpnStateEl.title = vpnMatches.join('\n');
   }
   const btnResumeVpn = $('btnResumeVpn');
-  if (btnResumeVpn) btnResumeVpn.classList.toggle('hidden', !vpnWaiting);
-  const lock = !!(s.settings && s.settings.manualProfileLock);
-  const lockBtn = $('btnManualLock'); if (lockBtn) { lockBtn.textContent = lock ? 'Ручной lock: ВКЛ' : 'Ручной lock: ВЫКЛ'; lockBtn.classList.toggle('warn', lock); }
-  const lockInfo = $('manualLockInfo'); if (lockInfo) lockInfo.textContent = lock ? `Зафиксирован: ${s.settings.manualProfile || s.settings.activeProfile || '—'}. Автопереключение по деградации пропускается.` : 'Автопереключение разрешено (если включено в настройках).';
-  const lockBanner = $('lockBanner'); if (lockBanner) lockBanner.classList.toggle('hidden', !lock);
+  if (btnResumeVpn) btnResumeVpn.classList.toggle('hidden', !(vpn.state === 'paused' || vpn.pausedByUs));
   renderOverall(s);
   renderOnboarding(s);
   renderDiagnostics(s);
@@ -378,7 +413,6 @@ function renderStatus(s) {
   $('monTimeout').value = s.settings.probeTimeoutMs;
   $('monFail').value = s.settings.failThreshold;
   $('monCooldown').value = s.settings.cooldownSec;
-  $('chkAutoSwitch').checked = !!s.settings.autoSwitchEnabled;
   $('chkAutoSelect').checked = !!s.settings.autoSelect;
   $('chkTgAuto').checked = !!s.settings.tgAutoStart;
   const telemetryBox = $('chkTelemetry'); if (telemetryBox) telemetryBox.checked = s.telemetry?.enabled !== false;
@@ -547,12 +581,66 @@ async function saveAndRefresh() {
   await refresh();
 }
 
+async function finishProfileApply(profile, r) {
+  if (r && r.status) renderStatus(r.status);
+  if (r && r.ok) {
+    profileSelectDirty = false;
+    const sel = $('profileSelect');
+    if (sel && [...sel.options].some(o => o.value === profile)) sel.value = profile;
+    setBanner(`Профиль применён: ${profile}`, 'ok');
+  } else {
+    const msg = r && r.result && (r.result.message || r.result.hint);
+    setBanner(msg || `Не удалось применить: ${profile}. Запустите от имени администратора.`, 'error');
+  }
+  await refresh();
+  await refreshLogs();
+}
+
+async function applyChosenProfile(profile) {
+  if (!profile) { setBanner('Выберите профиль для применения', 'warn'); return { ok: false }; }
+  try {
+    const r = await window.api.applyProfile(profile);
+    await finishProfileApply(profile, r);
+    return r;
+  } catch (e) {
+    setBanner('Ошибка применения профиля: ' + (e && e.message ? e.message : String(e)), 'error');
+    return { ok: false, error: e.message };
+  }
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('#modeSegment .seg').forEach(btn => {
     btn.addEventListener('click', async () => {
       updateModeUI(btn.dataset.mode);
       await saveAndRefresh();
       setBanner(btn.dataset.mode === 'service' ? 'Режим: служба Windows' : 'Режим: пользовательский процесс', 'ok');
+    });
+  });
+
+  const profileSelectEl = $('profileSelect');
+  if (profileSelectEl) profileSelectEl.addEventListener('change', () => { profileSelectDirty = true; });
+
+  if ($('matrixBody')) $('matrixBody').addEventListener('click', (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('button[data-apply-profile]') : null;
+    if (!btn || btn.disabled) return;
+    const name = btn.getAttribute('data-apply-profile');
+    withBusy(btn, '…', async () => { await applyChosenProfile(name); });
+  });
+
+  document.querySelectorAll('#vpnSegment .seg').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const mode = btn.dataset.mode || 'auto';
+      document.querySelectorAll('#vpnSegment .seg').forEach(b => b.classList.toggle('active', b === btn));
+      try {
+        await saveAndRefresh();
+        if (mode === 'off') {
+          const r = await window.api.resumeVpnBypass();
+          if (r && r.status) renderStatus(r.status);
+        }
+        setBanner(mode === 'off' ? 'VPN-пауза выключена, обход возобновлён' : 'VPN-пауза включена (авто)', 'ok');
+      } catch (e) {
+        setBanner('Ошибка настройки VPN-паузы: ' + (e && e.message ? e.message : String(e)), 'error');
+      }
     });
   });
 
@@ -598,21 +686,31 @@ window.addEventListener('DOMContentLoaded', () => {
   });
 
   const btnRunAll = $('btnRunAll');
-  if (btnRunAll) btnRunAll.onclick = () => withBusy(btnRunAll, 'Проверка…', async () => {
-    if (runActive) { setBanner('Прогон уже идёт', 'warn'); return; }
+  if (btnRunAll) btnRunAll.onclick = () => withBusy(btnRunAll, 'Подбор…', async () => {
+    if (runActive) { setBanner('Активный подбор уже идёт', 'warn'); return; }
+    const CRITICAL_BLOCK_TEXT = 'все таргеты провалены, провайдер заблокировал все методы обхода';
     setRunProgress({ index: 0, total: 0, profile: 'запуск' });
     try {
       const r = await window.api.runAllProfiles();
-      if (!r || r.ok === false) {
-        setBanner(r && r.reason === 'voice-active' ? 'Прогон отложен: активен голос Discord' : `Прогон не запущен: ${(r && r.reason) || 'неизвестно'}`, 'warn');
+      const restored = (r && r.restoredProfile) || (currentStatus && currentStatus.settings && currentStatus.settings.activeProfile) || 'прежний профиль';
+      const restoreNote = r && r.restoreOk === false
+        ? `Ваш профиль (${restored}) не удалось вернуть автоматически — ручной выбор профиля доступен в таблице и списке.`
+        : `Ваш профиль: ${restored} (возвращён после теста).`;
+      if (!r || r.reason === 'voice-active') {
+        setBanner('Голос активен — прогон «Активного подбора» отложен, ручной выбор и применение профиля доступны', 'warn');
       } else if (r.aborted) {
-        setBanner(`Прогон прерван: ${r.reason}`, 'warn');
-      } else if (r.lockBlocked) {
-        setBanner(`Ручной lock активен: победитель ${r.winner || '—'} не применён, зафиксированный профиль сохранён`, 'warn');
-      } else if (r.winner && r.winnerApplied) {
-        setBanner(`Лучший профиль применён: ${r.winner}`, 'ok');
+        const abortReason = r.reason === 'voice-started'
+          ? 'начался голос в Discord'
+          : (r.reason === 'cancelled' ? 'отменено пользователем' : (r.reason || 'отмена'));
+        setBanner(`Прогон прерван (${abortReason}). ${restoreNote}`, 'warn');
+      } else if (r.criticalBlocked) {
+        setBanner(`${CRITICAL_BLOCK_TEXT}. Метки «Рекомендуется» в таблице обновлены. ${restoreNote}`, 'error');
+      } else if (r.ok === false) {
+        setBanner(`Активный подбор не выполнен: ${r.reason || 'неизвестная причина'}. Ручной выбор профиля доступен.`, 'warn');
+      } else if (r.winner) {
+        setBanner(`Проверка завершена. Рекомендуется: ${r.winner} (отмечен в таблице, вместе с профилями «Рабочий»). ${restoreNote}`, 'ok');
       } else {
-        setBanner(r.winner ? `Победитель ${r.winner} найден, но не применён` : 'Прогон завершён, победитель не найден', 'warn');
+        setBanner(`Подходящий профиль не найден — метки «Рекомендуется» не выставлены. ${restoreNote}`, 'warn');
       }
       await refresh(); await refreshLogs();
     } finally { setRunProgress(null); }
@@ -687,13 +785,11 @@ window.addEventListener('DOMContentLoaded', () => {
   });
 
   $('btnApply').onclick = () => withBusy($('btnApply'), 'Применяю…', async () => {
-    await saveAndRefresh();
     const profile = $('profileSelect').value;
+    profileSelectDirty = false;
+    await saveAndRefresh();
     const r = await window.api.applyProfile(profile);
-    if (r.status) renderStatus(r.status);
-    await refreshLogs();
-    if (r.ok) setBanner(`Профиль применён: ${profile}`, 'ok');
-    else setBanner(r.result?.message || r.result?.hint || `Не удалось применить: ${profile}. Запустите от имени администратора.`, 'error');
+    await finishProfileApply(profile, r);
   });
 
   $('btnStopBypass').onclick = () => withBusy($('btnStopBypass'), 'Останавливаю…', async () => {
@@ -710,9 +806,12 @@ window.addEventListener('DOMContentLoaded', () => {
   });
 
   $('btnInstallService').onclick = () => withBusy($('btnInstallService'), 'Служба…', async () => {
+    const profile = $('profileSelect').value;
+    profileSelectDirty = false;
     await window.api.saveSettings({ ...gatherSettingsPatch(), winwsMode: 'service' });
     updateModeUI('service');
-    const r = await window.api.startService($('profileSelect').value);
+    const r = await window.api.startService(profile);
+    if (r.ok) profileSelectDirty = false;
     if (r.status) renderStatus(r.status); await refreshLogs();
     setBanner(r.ok ? 'Служба zapret установлена/запущена' : (r.result?.hint || r.result?.error || 'Ошибка службы. Нужны права администратора.'), r.ok ? 'ok' : 'error');
   });
@@ -722,13 +821,6 @@ window.addEventListener('DOMContentLoaded', () => {
     setBanner(r.ok ? 'Служба удалена' : 'Не удалось удалить службу', r.ok ? 'ok' : 'error');
   });
 
-    const lockBtn = $('btnManualLock'); if (lockBtn) lockBtn.onclick = () => withBusy(lockBtn, '...', async () => { const r = await window.api.setManualLock(!currentStatus?.settings?.manualProfileLock); if (r.status) renderStatus(r.status); setBanner(r.status?.settings?.manualProfileLock ? 'Ручной lock включён: авто-переключение не будет менять профиль' : 'Ручной lock выключен', 'ok'); });
-    const clearLockBtn = $('btnClearLock'); if (clearLockBtn) clearLockBtn.onclick = () => withBusy(clearLockBtn, '...', async () => { const r = await window.api.setManualLock(false); if (r.status) renderStatus(r.status); setBanner('Ручной lock выключен', 'ok'); });
-  $('btnAutoSwitch').onclick = () => withBusy($('btnAutoSwitch'), 'Подбор…', async () => {
-    const r = await window.api.autoSwitchNow(); if (r.status) renderStatus(r.status); await refreshLogs();
-    setBanner(r.ok ? `Автоподбор применил: ${r.profile}` : (r.reason === 'admin-required' ? 'Автоподбор остановлен: нужны права администратора' : `Автоподбор: ${r.reason || 'не выполнено'}`), r.ok ? 'ok' : 'warn');
-  });
-
   $('btnStartTg').onclick = () => withBusy($('btnStartTg'), 'Запуск…', async () => { await saveAndRefresh(); const r = await window.api.startTg(); if (r.status) renderStatus(r.status); await refreshLogs(); setBanner(r.ok ? 'TgWsProxy запущен' : 'Не удалось запустить TgWsProxy', r.ok ? 'ok' : 'error'); });
   $('btnStopTg').onclick = () => withBusy($('btnStopTg'), 'Остановка…', async () => { const r = await window.api.stopTg(); if (r.status) renderStatus(r.status); await refreshLogs(); setBanner('TgWsProxy остановлен', 'ok'); });
   $('btnSaveTg').onclick = () => withBusy($('btnSaveTg'), 'Сохранение…', async () => { await saveAndRefresh(); setBanner('Настройки Telegram сохранены', 'ok'); });
@@ -736,7 +828,7 @@ window.addEventListener('DOMContentLoaded', () => {
   $('btnSaveVpn').onclick = () => withBusy($('btnSaveVpn'), 'Сохранение:', async () => { await saveAndRefresh(); setBanner('Настройки VPN-паузы сохранены', 'ok'); });
   $('btnReloadLogs').onclick = () => refreshLogs();
 
-  ['monInterval','monTimeout','monFail','monCooldown','chkAutoSwitch','chkAutoSelect','chkTgAuto','chkTelemetry','chkAutoUpdate','chkAutoFlowseal','autoUpdateCheckSec','tgHost','tgPort','tgSecret','vpnAdapters','vpnProcesses','vpnPauseDelay','vpnResumeDelay'].forEach(id => {
+  ['monInterval','monTimeout','monFail','monCooldown','chkAutoSelect','chkTgAuto','chkTelemetry','chkAutoUpdate','chkAutoFlowseal','autoUpdateCheckSec','tgHost','tgPort','tgSecret','vpnAdapters','vpnProcesses','vpnPauseDelay','vpnResumeDelay'].forEach(id => {
     const el = $(id); if (!el) return;
     el.addEventListener('change', scheduleSettingsSave);
   });

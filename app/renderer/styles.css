@@ -168,6 +168,16 @@ input:focus, select:focus { border-color: rgba(59,130,246,.55); box-shadow: 0 0 
 .matrix-untested { background: rgba(148,163,184,.12); color: #94a3b8; }
 .matrix-invalid { display: inline-block; margin-left: 6px; padding: 2px 6px; border-radius: 8px; background: rgba(245,158,11,.16); color: #fcd34d; font-size: 10px; font-weight: 700; }
 .matrix-row-invalid td { background: rgba(245,158,11,.04); }
+.btn.small { padding: 5px 10px; font-size: 12px; border-radius: 9px; }
+.matrix-rec { margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(34,197,94,.08); border: 1px solid rgba(34,197,94,.24); color: #d7fbe4; font-size: 13px; line-height: 1.45; }
+.matrix-rec.muted { background: rgba(148,163,184,.06); border-color: rgba(148,163,184,.18); color: var(--muted); }
+.matrix-badge { display: inline-block; padding: 3px 9px; border-radius: 8px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.matrix-badge.rec { background: rgba(34,197,94,.2); color: #86efac; border: 1px solid rgba(34,197,94,.35); }
+.matrix-badge.working { background: rgba(59,130,246,.16); color: #93c5fd; border: 1px solid rgba(59,130,246,.3); }
+.matrix-badge.muted { background: rgba(148,163,184,.1); color: #94a3b8; font-weight: 600; }
+.matrix-active { color: #fbbf24; font-weight: 800; margin-left: 4px; }
+.matrix-row-active td { background: rgba(59,130,246,.08); }
+.matrix-score, .matrix-action { white-space: nowrap; }
 .run-progress { margin-bottom: 12px; padding: 9px 12px; border-radius: 10px; background: rgba(59,130,246,.12); border: 1px solid rgba(59,130,246,.35); color: #dbeafe; font-size: 13px; }
 #eventCard summary { cursor: pointer; color: #b6c3d8; font-weight: 600; padding: 2px 0; }
 #eventCard[open] summary { margin-bottom: 14px; }

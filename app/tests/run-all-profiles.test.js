@@ -34,7 +34,7 @@ function harness(overrides = {}) {
       log: () => {},
     },
     emit: (channel, payload) => progress.push({ channel, payload }),
-    finish: async (p) => { finishes.push(p); },
+    finish: async (p, info) => { finishes.push(p); return overrides.finishResult || { restoredProfile: 'general (User).bat', restoreOk: true }; },
     token,
     ...overrides,
   };
@@ -79,7 +79,11 @@ test('winner is chosen by critical passes, then ok count, then latency', async (
   });
   const result = await runAllProfiles(h.ctx);
   assert.equal(result.winner, 'general (D).bat');
-  assert.deepEqual(h.finishes(), ['general (D).bat']);
+  assert.equal(result.winnerApplied, false, 'the winner is a recommendation, never auto-applied');
+  assert.equal(result.ok, true);
+  assert.deepEqual(h.finishes(), ['general (D).bat'], 'finish runs once to restore the user profile');
+  assert.ok(h.applyCalls.every(c => c.opts && c.opts.transient === true), 'only transient test applies happened');
+  assert.equal(result.restoredProfile, 'general (User).bat');
 });
 
 test('voice active at start aborts without applying or finishing', async () => {
@@ -88,23 +92,28 @@ test('voice active at start aborts without applying or finishing', async () => {
   assert.equal(result.completed, false);
   assert.equal(result.aborted, true);
   assert.equal(result.reason, 'voice-active');
+  assert.equal(result.ok, false);
+  assert.equal(result.winnerApplied, false);
   assert.equal(h.applyCalls.length, 0);
-  assert.deepEqual(h.finishes(), []);
+  assert.deepEqual(h.finishes(), [], 'voice-active at start never touched winws, so finish is not needed');
 });
 
-test('voice starting mid-run stops after the current profile without finishing', async () => {
+test('voice starting mid-run stops after the current profile and still runs finish to restore user profile', async () => {
   let calls = 0;
   const h = harness({ voice: { isActive: () => ++calls === 1 ? false : true } });
   const result = await runAllProfiles(h.ctx);
   assert.equal(result.aborted, true);
   assert.equal(result.reason, 'voice-started');
+  assert.equal(result.ok, false);
+  assert.equal(result.winner, null);
+  assert.equal(result.winnerApplied, false);
   assert.equal(h.applyCalls.length, 1);
   assert.equal(result.results.length, 3);
   assert.deepEqual(result.results.slice(1).map(r => r.decision), ['aborted_voice', 'aborted_voice']);
-  assert.deepEqual(h.finishes(), []);
+  assert.deepEqual(h.finishes(), [null]);
 });
 
-test('cancellation stops after the current profile without finishing', async () => {
+test('cancellation stops after the current profile and runs finish once to restore user profile', async () => {
   const h = harness();
   h.ctx.apply = async (p, opts) => {
     h.applyCalls.push({ profile: p, opts });
@@ -114,10 +123,21 @@ test('cancellation stops after the current profile without finishing', async () 
   const result = await runAllProfiles(h.ctx);
   assert.equal(result.aborted, true);
   assert.equal(result.reason, 'cancelled');
+  assert.equal(result.ok, false);
+  assert.equal(result.winnerApplied, false);
   assert.equal(h.applyCalls.length, 1);
   assert.deepEqual(result.results.slice(1).map(r => r.decision), ['aborted_user', 'aborted_user']);
   assert.equal(h.token.cancelled, true);
-  assert.deepEqual(h.finishes(), []);
+  assert.deepEqual(h.finishes(), [null]);
+});
+
+test('legacy isManualLocked callback is ignored and never blocks the user-profile restore hook', async () => {
+  const h = harness({ isManualLocked: () => true });
+  const result = await runAllProfiles(h.ctx);
+  assert.equal(result.winnerApplied, false);
+  assert.equal('lockBlocked' in result, false);
+  assert.deepEqual(h.finishes(), ['general (A).bat']);
+  assert.ok(h.applyCalls.every(c => c.opts && c.opts.transient === true));
 });
 
 test('progress events carry profile index/name and no secret', async () => {

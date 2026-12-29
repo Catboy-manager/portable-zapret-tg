@@ -78,14 +78,13 @@ test('transient apply accepts frozen settings', () => {
   assert.doesNotMatch(body, /storage\.saveSettings/);
 });
 
-test('full run reports a locked winner without calling finish', async () => {
+test('runAllProfiles calls finish once with the winner and never applies it itself', async () => {
   const { runAllProfiles } = require('../src/profile-matrix');
   const finishes = [];
-  const emitted = [];
-  const logs = [];
+  const applyOpts = [];
   const result = await runAllProfiles({
-    profiles: ['locked.bat'],
-    apply: async () => ({ ok: true }),
+    profiles: ['winner.bat'],
+    apply: async (p, opts) => { applyOpts.push(opts); return { ok: true }; },
     probe: async () => ({
       okCount: 1,
       total: 1,
@@ -98,26 +97,28 @@ test('full run reports a locked winner without calling finish', async () => {
     storage: {
       recordDiagnostics: () => {},
       appendEvent: () => {},
-      log: (level, message) => logs.push({ level, message }),
+      log: () => {},
     },
-    emit: (channel, payload) => emitted.push({ channel, payload }),
-    finish: async (profile) => finishes.push(profile),
-    isManualLocked: () => true,
+    emit: () => {},
+    finish: async (profile) => { finishes.push(profile); return { restoredProfile: 'user.bat', restoreOk: true }; },
+    isManualLocked: () => true, // legacy callback must be ignored
   });
-  assert.equal(result.winner, 'locked.bat');
+  assert.equal(result.winner, 'winner.bat');
   assert.equal(result.winnerApplied, false);
-  assert.equal(result.lockBlocked, true);
-  assert.deepEqual(finishes, []);
-  assert.ok(emitted.some(x => x.channel === 'status'
-    && x.payload.message.includes('locked.bat')
-    && /lock/i.test(x.payload.message)));
-  assert.ok(logs.some(x => /lock/i.test(x.message)));
+  assert.equal('lockBlocked' in result, false);
+  assert.equal(result.ok, true);
+  assert.equal(result.restoredProfile, 'user.bat');
+  assert.deepEqual(finishes, ['winner.bat']);
+  assert.ok(applyOpts.every(o => o && o.transient === true));
 });
 
-test('full run passes the live manual lock guard', () => {
+test('runFullRun restores the pre-run profile via finish and never uses manual locks', () => {
   const fn = main.slice(main.indexOf('function runFullRun('));
   const section = fn.slice(0, fn.indexOf("registerHandler('", 1));
-  assert.match(section, /isManualLocked:\s*\(\)\s*=>\s*!!storage\.loadSettings\(\)\.manualProfileLock/);
+  assert.doesNotMatch(section, /isManualLocked|manualProfileLock/);
+  assert.match(section, /restoreProfile\s*=\s*frozenSettings\.activeProfile\s*\|\|\s*frozenSettings\.lastGoodProfile/);
+  assert.match(section, /finish:\s*async\s*\(/);
+  assert.match(section, /applyProfile\(restoreProfile,\s*\{\s*manual:\s*false\s*\}\)/);
 });
 
 test('settings updates defer monitor restart during a full run', () => {

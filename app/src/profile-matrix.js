@@ -50,6 +50,7 @@ function buildProfileMatrix({ rows = [], profiles = [], targets = [] } = {}) {
       };
     }
     const criticalTargets = targets.filter(isCriticalTarget);
+    const nonCriticalTargets = targets.filter(t => !isCriticalTarget(t));
     return {
       name,
       tested: okCount + failCount > 0,
@@ -58,6 +59,8 @@ function buildProfileMatrix({ rows = [], profiles = [], targets = [] } = {}) {
       failCount,
       criticalOk: criticalTargets.filter(t => cells[t] && cells[t].ok).length,
       criticalTotal: criticalTargets.length,
+      nonCriticalOk: nonCriticalTargets.filter(t => cells[t] && cells[t].ok).length,
+      nonCriticalTotal: nonCriticalTargets.length,
       lastTs,
     };
   });
@@ -89,7 +92,6 @@ async function runAllProfiles({
   settings = null,
   probeTimeoutMs = null,
   attempt = 1,
-  isManualLocked = () => false,
 } = {}) {
   const requestedProbeTimeoutMs = Number(probeTimeoutMs);
   const probeSettings = Number.isFinite(requestedProbeTimeoutMs) && requestedProbeTimeoutMs > 0
@@ -97,7 +99,19 @@ async function runAllProfiles({
     : settings;
   const voiceActive = () => !!(voice && typeof voice.isActive === 'function' && voice.isActive());
   if (voiceActive()) {
-    return { completed: false, aborted: true, reason: 'voice-active', results: [], winner: null, runId: null };
+    return {
+      ok: false,
+      completed: false,
+      aborted: true,
+      reason: 'voice-active',
+      results: [],
+      winner: null,
+      winnerApplied: false,
+      runId: null,
+      attempts: attempt,
+      criticalBlocked: false,
+      blockedTargets: [],
+    };
   }
 
   const runId = `full-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -203,36 +217,39 @@ async function runAllProfiles({
       storage.recordDiagnostics({ kind: 'profile_decision', runId, decision: 'critical-blocked', blockedTargets, attempt });
     }
   }
-  const lockBlocked = !!(winner && typeof isManualLocked === 'function' && isManualLocked());
-  let winnerApplied = false;
-  if (winner && lockBlocked) {
-    const manualProfile = settings && settings.manualProfile ? settings.manualProfile : null;
-    const message = `Ручной lock активен: победитель ${winner} не применён${manualProfile ? `, профиль ${manualProfile} остаётся зафиксированным` : ''}`;
-    if (storage && typeof storage.log === 'function') {
-      storage.log('info', 'Full run winner not applied: manual profile lock active', { runId, winner, manualProfile, attempt });
-    }
-    if (storage && typeof storage.recordDiagnostics === 'function') {
-      storage.recordDiagnostics({ kind: 'profile_decision', runId, decision: 'skipped-manual-lock', winner, manualProfile, attempt });
-    }
-    emit('status', { message });
-  } else if (winner && typeof finish === 'function') {
-    await finish(winner);
-    winnerApplied = true;
+  // The winner is only a recommendation: finish restores the profile the user
+  // had before the run instead of applying the winner. Runs once per run.
+  const finalReason = aborted ? reason : (criticalBlocked ? 'critical-blocked' : 'completed');
+  let finishInfo = null;
+  if (typeof finish === 'function') {
+    finishInfo = await finish(winner, {
+      runId,
+      attempt,
+      aborted,
+      reason: finalReason,
+      criticalBlocked,
+      blockedTargets,
+    });
   }
 
-  return {
+  const out = {
+    ok: !aborted && !criticalBlocked,
     completed: !aborted,
     aborted,
-    reason: aborted ? reason : 'completed',
+    reason: finalReason,
     runId,
     results,
     winner,
-    winnerApplied,
-    lockBlocked,
+    winnerApplied: false,
     attempts: attempt,
     criticalBlocked,
     blockedTargets,
   };
+  if (finishInfo && typeof finishInfo === 'object') {
+    if ('restoredProfile' in finishInfo) out.restoredProfile = finishInfo.restoredProfile;
+    if ('restoreOk' in finishInfo) out.restoreOk = finishInfo.restoreOk;
+  }
+  return out;
 }
 
 const CRITICAL_BLOCK_MESSAGE = 'все таргеты провалены, провайдер заблокировал все методы обхода';
@@ -285,15 +302,18 @@ async function runFullSelection(options = {}) {
   let profiles = options.profiles;
   let last = null;
   for (let i = 1; i <= attempts; i++) {
-    last = await runAllProfiles({ ...options, profiles, attempt: i });
-    if (last.aborted || !last.criticalBlocked) return { ...last, attempts: i };
+    // Inner attempts must not run finish: the user's profile is restored once,
+    // after the final attempt (or immediately on abort).
+    last = await runAllProfiles({ ...options, finish: undefined, profiles, attempt: i });
+    if (last.reason === 'voice-active') return { ...last, ok: false, winnerApplied: false, attempts: i };
+    if (last.aborted || !last.criticalBlocked) break;
     if (options.storage && typeof options.storage.log === 'function') {
       options.storage.log('error', CRITICAL_BLOCK_MESSAGE, { blockedTargets: last.blockedTargets, attempt: i });
     }
     if (typeof options.emit === 'function') options.emit('status', { message: CRITICAL_BLOCK_MESSAGE });
-    if (i >= attempts) return { ...last, attempts: i };
+    if (i >= attempts) break;
     profiles = selectRetryProfiles(last.results, retryLimit);
-    if (!profiles.length) return { ...last, attempts: i };
+    if (!profiles.length) break;
     if (options.storage && typeof options.storage.log === 'function') {
       options.storage.log('info', 'Повторяю полный подбор', {
         attempt: i + 1,
@@ -302,7 +322,17 @@ async function runFullSelection(options = {}) {
       });
     }
   }
-  return { ...last, attempts };
+
+  let finishInfo = null;
+  if (typeof options.finish === 'function') {
+    finishInfo = await options.finish(last ? last.winner : null, last);
+  }
+  const out = { ...last, ok: !last.aborted && !last.criticalBlocked, winnerApplied: false };
+  if (finishInfo && typeof finishInfo === 'object') {
+    if ('restoredProfile' in finishInfo) out.restoredProfile = finishInfo.restoredProfile;
+    if ('restoreOk' in finishInfo) out.restoreOk = finishInfo.restoreOk;
+  }
+  return out;
 }
 
 module.exports = {

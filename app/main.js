@@ -1,7 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFileSync } = require('child_process');
-const { app, BrowserWindow, ipcMain, Menu, screen, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, screen } = require('electron');
 const { shouldElevate, buildElevateCommand } = require('./main-helpers');
 const { Storage } = require('./src/storage');
 const { listProfiles, parseProfile, ensureUserLists, readGameFilter } = require('./src/profiles');
@@ -11,11 +11,10 @@ const { TgProxyManager } = require('./src/tgproxy');
 const { Monitor } = require('./src/monitor');
 const { VoiceDetector } = require('./src/voice');
 const { VpnWatcher } = require('./src/vpn');
-const { RecoveryTrigger } = require('./src/recovery');
 const { redact, systemInfo } = require('./src/telemetry');
 const { buildProfileMatrix, runFullSelection, createRunToken, MATRIX_ROWS } = require('./src/profile-matrix');
 const { normalizeHealthTargets } = require('./src/targets');
-const { compareVersions, parseLatestRelease, fetchJsonWithRetry, shouldAutoUpdate, verifySha256, planUpdate, buildApplyScript } = require('./src/updater');
+const { compareVersions, parseLatestRelease, fetchJsonWithRetry, shouldAutoUpdate, verifySha256, planUpdate, removeDirNative, createStagingDir, buildApplyScript } = require('./src/updater');
 const flowseal = require('./src/flowseal');
 
 Menu.setApplicationMenu(null);
@@ -45,7 +44,6 @@ const voice = new VoiceDetector({});
 // from the outer scope.
 let vpnWatcher = null;
 let monitor = null;
-let recovery = null;
 let runToken = null;
 let settingsRestartPending = false;
 let updateState = {
@@ -53,6 +51,7 @@ let updateState = {
   available: false, checkedAt: null, error: null, staged: false,
 };
 let updateInfo = null;
+let stagedDir = null;
 
 let flowsealState = {
   phase: 'idle',
@@ -182,7 +181,8 @@ async function getStatus() {
   };
 }
 
-async function applyProfile(profileName, opts = {}) {
+async function applyProfile(profileName, opts) {
+  opts = opts || {};
   const settings = storage.loadSettings();
   if (!profileName) throw new Error('profileName required');
   ensureUserLists(RUNTIME_DIR);
@@ -194,15 +194,12 @@ async function applyProfile(profileName, opts = {}) {
     result = await service.installService(profileName, parsed);
   } else {
     try { await service.stopService(); } catch {}
+    await winws.stopUser();
     result = await winws.startUser(profileName, parsed);
   }
   if (result && result.ok) {
     settings.activeProfile = profileName;
     settings.lastGoodProfile = profileName;
-    if (opts.manual !== false) {
-      settings.manualProfileLock = true;
-      settings.manualProfile = profileName;
-    }
     storage.saveSettings(settings);
     storage.log('info', 'Profile applied', { profileName, mode: settings.winwsMode, manual: opts.manual !== false });
   } else {
@@ -213,7 +210,7 @@ async function applyProfile(profileName, opts = {}) {
 }
 
 // Starts winws/service for a profile during a full test run without writing
-// activeProfile, lastGoodProfile or the manual lock to settings.
+// activeProfile or lastGoodProfile to settings.
 async function applyProfileTransient(profileName, settingsOverride = null) {
   const settings = settingsOverride || storage.loadSettings();
   if (!profileName) throw new Error('profileName required');
@@ -252,8 +249,7 @@ async function stopBypass() {
 }
 
 // While a VPN tunnel is up, WinDivert breaks it: stop the bypass, pause the
-// monitor, and put the previous profile back once the VPN has been gone for a
-// while. A profile chosen by the user during the pause is kept.
+// monitor, and start the active profile back once the VPN has been gone.
 vpnWatcher = new VpnWatcher(storage, {
   getSettings: () => storage.loadSettings(),
   stopBypass: () => stopBypass(),
@@ -261,17 +257,6 @@ vpnWatcher = new VpnWatcher(storage, {
   monitorPause: () => { if (monitor) monitor.pause('VPN'); },
   monitorResume: () => { if (monitor) monitor.resume('VPN gone'); },
   isBusy: () => !!runToken,
-});
-
-// One guarded entry point for automatic recovery after sleep/resume and after
-// repeated degraded checks. The manual button calls the same runFullRun below.
-recovery = new RecoveryTrigger({
-  storage,
-  voice,
-  isBusy: () => !!runToken,
-  isVpnPaused: () => !!vpnWatcher.pausedByUs,
-  isManualLocked: () => !!storage.loadSettings().manualProfileLock,
-  runFullRun: (reason) => runFullRun(reason),
 });
 
 let boundsTimer = null;
@@ -331,6 +316,7 @@ function runCommand(file, args) {
 }
 
 async function checkForUpdates() {
+  stagedDir = null;
   setUpdateState({ phase: 'checking', error: null });
   try {
     const info = parseLatestRelease(await fetchJsonWithRetry(fetch, RELEASES_URL, {
@@ -395,9 +381,8 @@ async function downloadUpdate(force = false) {
   fs.mkdirSync(UPDATES_DIR, { recursive: true });
   const zipPath = path.join(UPDATES_DIR, updateInfo.assetName);
   fs.writeFileSync(zipPath, archive);
-  const stagingDir = path.join(UPDATES_DIR, 'staging');
-  fs.rmSync(stagingDir, { recursive: true, force: true });
-  fs.mkdirSync(stagingDir, { recursive: true });
+  const stagingDir = createStagingDir(UPDATES_DIR, updateInfo.version);
+  stagedDir = null;
 
   setUpdateState({ phase: 'extracting' }, 'Проверка архива…');
   const listing = execFileSync('tar.exe', ['-tf', zipPath], {
@@ -408,19 +393,25 @@ async function downloadUpdate(force = false) {
   await runCommand('tar.exe', ['-xf', zipPath, '-C', stagingDir]);
   for (const entry of plan.preserve) {
     const target = path.resolve(stagingDir, entry);
-    if (target.startsWith(stagingDir + path.sep)) fs.rmSync(target, { recursive: true, force: true });
+    if (target.startsWith(stagingDir + path.sep)) {
+      try { removeDirNative(target); } catch {}
+    }
   }
   if (!fs.existsSync(path.join(stagingDir, 'ZapretTG.exe'))) {
     throw new Error('archive has no ZapretTG.exe at its root');
   }
+  stagedDir = stagingDir;
   updateState = { ...updateState, phase: 'ready', staged: true, error: null };
   emit('update-progress', { ...updateState, message: `Версия ${updateInfo.version} готова к установке` });
   return { ok: true, version: updateInfo.version, staged: true };
 }
 
 async function applyUpdate() {
-  if (!updateState.staged || !updateInfo) return { ok: false, reason: 'nothing-staged' };
-  const stagingDir = path.join(UPDATES_DIR, 'staging');
+  if (!updateState.staged || !updateInfo || !stagedDir) return { ok: false, reason: 'nothing-staged' };
+  const stagingDir = stagedDir;
+  if (!path.resolve(stagingDir).startsWith(path.resolve(UPDATES_DIR) + path.sep) || !fs.existsSync(path.join(stagingDir, 'ZapretTG.exe'))) {
+    return { ok: false, reason: 'staging-invalid' };
+  }
   const scriptPath = path.join(UPDATES_DIR, 'apply.ps1');
   fs.writeFileSync(scriptPath, buildApplyScript({
     appRoot: BASE_DIR,
@@ -532,8 +523,6 @@ app.whenReady().then(async () => {
     }));
     monitor = new Monitor({
       runtimeDir: RUNTIME_DIR, storage, winws, service, tg, voice, emit, admin: isAdminSync,
-      onDegraded: (reason) => recovery.request(reason),
-      onVoiceChecked: () => recovery.flushPending(),
     });
     createWindow();
 
@@ -554,14 +543,6 @@ app.whenReady().then(async () => {
       }
       if (monitor) monitor.start();
       vpnWatcher.start();
-      // Resume/unlock must not leave the bypass stale after sleep. Debounce and
-      // guards live in RecoveryTrigger so rapid events cause only one run.
-      powerMonitor.on('resume', () => {
-        recovery.request('resume');
-      });
-      powerMonitor.on('unlock-screen', () => {
-        recovery.request('resume');
-      });
     } catch (e) {
       storage.log('error', 'Startup behaviors error', { error: e && e.message ? e.message : String(e) });
     }
@@ -618,8 +599,8 @@ registerHandler('exportDiagnostics', async () => {
 registerHandler('saveSettings', async (_e, patch) => {
   const cur = storage.loadSettings();
   const next = { ...cur, ...(patch||{}) , tgProxy: { ...(cur.tgProxy||{}), ...((patch||{}).tgProxy||{}) }, vpnPause: { ...(cur.vpnPause||{}), ...((patch||{}).vpnPause||{}) } };
-  storage.saveSettings(next);
-  scheduleAutoUpdate(next);
+  const saved = storage.saveSettings(next);
+  scheduleAutoUpdate(saved);
   storage.log('info', 'Settings updated');
   invalidateStatusCache();
   if (runToken) {
@@ -628,18 +609,12 @@ registerHandler('saveSettings', async (_e, patch) => {
   } else if (monitor) {
     monitor.stop(); monitor.start();
   }
-  return { ok: true, settings: next };
+  if (patch && patch.vpnPause && vpnWatcher) {
+    try { await vpnWatcher.tick(); } catch {}
+  }
+  return { ok: true, settings: saved };
 });
 registerHandler('applyProfile', async (_e, profileName, opts) => await applyProfile(profileName, opts || { manual: true }));
-registerHandler('setManualLock', async (_e, enabled) => {
-  const cur = storage.loadSettings();
-  cur.manualProfileLock = !!enabled;
-  if (cur.manualProfileLock) cur.manualProfile = cur.activeProfile || cur.manualProfile;
-  else cur.manualProfile = null;
-  storage.saveSettings(cur);
-  storage.log('info', 'Manual profile lock changed', { manualProfileLock: cur.manualProfileLock, manualProfile: cur.manualProfile });
-  return { ok: true, status: await getStatus() };
-});
 registerHandler('stopBypass', async () => await stopBypass());
 registerHandler('resumeVpnBypass', async () => {
   if (!vpnWatcher) return { ok: false, error: 'VPN watcher not ready' };
@@ -687,30 +662,29 @@ registerHandler('probeVoiceNow', async () => {
   const voiceStatus = await voice.check();
   return { ok: true, voice: voiceStatus, status: await getStatus() };
 });
-registerHandler('autoSwitchNow', async () => {
-  if (!monitor) return { ok:false };
-  const r = await monitor.autoSwitch('manual');
-  invalidateStatusCache();
-  return { ...r, status: await getStatus() };
-});
 registerHandler('refreshStatus', async () => await getStatus());
-// Shared by the manual button, sleep/resume recovery and repeated degradation.
-// The body is the original full-run handler; only the reason-specific log and
-// cooldown anchor were added.
+// Active selection ("Активный подбор"): tests all profiles transiently, marks
+// recommendations in the matrix and always restores the user's own profile.
 async function runFullRun(reason = 'manual') {
   if (runToken) return { ok: false, reason: 'already-running' };
   if (!monitor) return { ok: false, reason: 'monitor-not-ready' };
-  if (voice.isActive()) return { ok: false, reason: 'voice-active' };
+  if (voice.isActive()) {
+    return {
+      ok: false, completed: false, aborted: true, reason: 'voice-active',
+      results: [], winner: null, winnerApplied: false, runId: null,
+      attempts: 0, criticalBlocked: false, blockedTargets: [],
+    };
+  }
   runToken = createRunToken();
   monitor.pause();
-  storage.log('info', `Full run requested (${reason})`, { reason });
-  if (recovery) recovery.noteRun();
+  storage.log('info', `Active selection run requested (${reason})`, { reason });
   const emitRunProgress = (channel, payload) => {
     if (channel === 'run-progress') emit('run-progress', redact(payload));
     else emit(channel, redact(payload));
   };
   try {
     const frozenSettings = storage.loadSettings();
+    const restoreProfile = frozenSettings.activeProfile || frozenSettings.lastGoodProfile;
     const fullRunProbeTimeoutMs = Number(frozenSettings.fullRunProbeTimeoutMs) || 3000;
     const result = await runFullSelection({
       profiles: getProfiles(),
@@ -721,29 +695,36 @@ async function runFullRun(reason = 'manual') {
       emit: emitRunProgress,
       settings: frozenSettings,
       probeTimeoutMs: fullRunProbeTimeoutMs,
-      isManualLocked: () => !!storage.loadSettings().manualProfileLock,
-      finish: async (winner) => {
-        const settings = storage.loadSettings();
-        settings.manualProfileLock = false;
-        settings.manualProfile = null;
-        storage.saveSettings(settings);
+      finish: async () => {
         monitor.consecutiveFails = 0;
-        await applyProfile(winner, { manual: false });
-        storage.log('info', 'Full run finished; best profile applied', { profile: winner });
+        if (restoreProfile && !vpnWatcher.pausedByUs && !(vpnWatcher.last && vpnWatcher.last.active)) {
+          const r = await applyProfile(restoreProfile, { manual: false });
+          storage.log('info', 'Active run finished; user profile restored', { profile: restoreProfile, ok: !!(r && r.ok) });
+          return { restoredProfile: restoreProfile, restoreOk: !!(r && r.ok) };
+        }
+        return { restoredProfile: restoreProfile, restoreOk: false };
       },
       token: runToken,
     });
     return redact(result);
   } finally {
-    monitor.resume();
-    // If the VPN pause was active before the run, put the monitor back to
-    // sleep: probes through the tunnel would pollute the profile rankings.
-    if (vpnWatcher.pausedByUs && monitor && !monitor.isPaused()) monitor.pause('VPN');
     runToken = null;
+    // If a VPN is up after the run, keep the bypass and monitor paused and let
+    // VpnWatcher restore the active profile once the VPN disconnects.
+    if (vpnWatcher.pausedByUs) {
+      if (vpnWatcher.last && vpnWatcher.last.active) {
+        monitor.pause('VPN');
+      } else {
+        try { await vpnWatcher.resume('vpn gone after test'); } catch {}
+      }
+    } else {
+      monitor.resume();
+    }
     if (settingsRestartPending) {
       settingsRestartPending = false;
       monitor.stop();
       monitor.start();
+      if (vpnWatcher.pausedByUs) monitor.pause('VPN');
     }
   }
 }

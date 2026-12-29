@@ -104,3 +104,17 @@ test('overall summary reports healthy critical targets separately from informati
   assert.equal(view.title, 'Критичные цели доступны');
   assert.match(view.detail, /DiscordMedia/);
 });
+
+test('overall summary never mentions manual lock even for legacy settings', () => {
+  const view = StatusView.overallSummary(status({
+    settings: { activeProfile: 'general (ALT12).bat', manualProfileLock: true, manualProfile: 'x.bat' },
+    monitor: {
+      running: true,
+      lastCheck: {
+        overallOk: true, criticalOk: 4, criticalTotal: 4, nonCriticalOk: 4, nonCriticalTotal: 5,
+        failedTargets: [], failedCriticalTargets: [], failedInformationalTargets: [],
+      },
+    },
+  }));
+  assert.doesNotMatch(view.detail, /lock/i);
+});

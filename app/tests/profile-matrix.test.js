@@ -72,3 +72,22 @@ test('runId from the newest row is exposed in the cell', () => {
   const m = buildProfileMatrix({ rows, profiles: PROFILES, targets: TARGETS });
   assert.equal(m.profiles[0].cells.YouTubeWeb.runId, 'run-42');
 });
+
+test('nonCriticalOk and nonCriticalTotal reflect fresh non-critical cells', () => {
+  const rows = [
+    row('2026-11-27T10:00:00.000Z', PROFILES[0], 'YouTubeWeb', { ok: false, status: 503 }),
+    row('2026-11-27T10:00:00.000Z', PROFILES[0], 'DiscordMedia', { ok: true, status: 200 }),
+    row('2026-11-27T10:00:00.000Z', PROFILES[0], 'YouTubeImage', { ok: true, status: 200 }),
+    row('2026-11-27T10:00:00.000Z', PROFILES[0], 'DiscordMain', { ok: true, status: 200 }),
+    // stale non-critical failure superseded by a newer success on another target must use cells
+    row('2026-11-27T10:01:00.000Z', PROFILES[0], 'DiscordMedia', { ok: false, status: 401 }),
+  ];
+  const targets = [...TARGETS, 'DiscordMain'];
+  const m = buildProfileMatrix({ rows, profiles: PROFILES, targets });
+  const p = m.profiles[0];
+  // non-critical targets are DiscordMedia, YouTubeImage, DiscordMain -> 2 ok of 3 on newest cells
+  assert.equal(p.nonCriticalTotal, 3);
+  assert.equal(p.nonCriticalOk, 2);
+  assert.equal(p.criticalOk, 0);
+  assert.equal(p.criticalTotal, 2);
+});
