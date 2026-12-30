@@ -813,6 +813,7 @@ async function checkFlowseal() {
 }
 
 async function applyFlowsealSync(payload = {}) {
+  if (runToken) return { ok: false, reason: 'run-in-progress' };
   if (!flowsealStaging || !flowsealState.plan) return { ok: false, reason: 'no-plan' };
   const selected = Array.isArray(payload.selected) && payload.selected.length ? new Set(payload.selected) : null;
   setFlowsealState({ phase: 'applying' }, 'Применение синхронизации Flowseal…');
@@ -842,10 +843,66 @@ async function applyFlowsealSync(payload = {}) {
     throw e;
   }
 }
+// Manual Flowseal apply: stop winws before overwriting bin/winws2.exe (locked
+// while running) and restart the active profile afterwards so new lua/profiles
+// take effect. Mirrors autoFlowsealSync's re-apply, and never runs during a full
+// selection pass (runToken).
+async function manualFlowsealSync(payload = {}) {
+  if (runToken) return { ok: false, reason: 'run-in-progress' };
+  if (!flowsealStaging || !flowsealState.plan) return applyFlowsealSync(payload);
+  const selected = Array.isArray(payload.selected) && payload.selected.length ? new Set(payload.selected) : null;
+  const hasChanges = flowsealState.plan.some((a) => a && a.status !== 'same' && (!selected || selected.has(a.dest)));
+  if (!hasChanges) return applyFlowsealSync(payload);
+
+  const settings = storage.loadSettings();
+  const st = await winws.status();
+  const wasRunning = Boolean(st && st.running);
+  let stopped = false;
+  try {
+    if (runToken) return { ok: false, reason: 'run-in-progress' };
+    if (wasRunning || settings.winwsMode === 'service') {
+      await winws.stopUser();
+      if (settings.winwsMode === 'service') { try { await service.stopService(); } catch {} }
+      stopped = true;
+    }
+    const result = await applyFlowsealSync(payload);
+    storage.log('info', 'Manual Flowseal sync finished', {
+      ok: Boolean(result && result.ok),
+      applied: result && Array.isArray(result.applied) ? result.applied.length : 0,
+    });
+    return result;
+  } finally {
+    if (stopped) {
+      if (wasRunning && !runToken) {
+        const after = storage.loadSettings();
+        const active = after.activeProfile || after.lastGoodProfile;
+        if (active) {
+          try {
+            await applyProfile(active, { manual: false });
+          } catch (e) {
+            storage.log('warn', 'Flowseal sync: profile re-apply failed', { error: e && e.message ? e.message : String(e) });
+          }
+        } else {
+          invalidateStatusCache();
+        }
+      } else {
+        invalidateStatusCache();
+      }
+    }
+  }
+}
+
 registerHandler('getUpdateState', async () => ({ ok: true, ...updateState }));
 registerHandler('checkForUpdates', async () => await checkForUpdates());
 registerHandler('downloadUpdate', async () => await downloadUpdate());
 registerHandler('applyUpdate', async () => await applyUpdate());
+registerHandler('getFlowsealState', async () => ({
+  ok: true,
+  ...flowsealState,
+  installedVersion: flowsealState.installedVersion || flowseal.readInstalledVersion(RUNTIME_DIR),
+}));
+registerHandler('checkFlowseal', async () => redact(await checkFlowseal()));
+registerHandler('applyFlowsealSync', async (_e, payload) => await manualFlowsealSync(payload || {}));
 
 } // end !elevating
 
